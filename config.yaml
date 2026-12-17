@@ -1,37 +1,44 @@
 version: 2
 
 llm:
-  provider: openai_compatible            # openai, openai_compatible, deepseek, azure, anthropic, google
-  model: deepseek-v4-flash
-  temperature: 0.2
+  provider: openai                      # openai, openai_compatible, deepseek, azure, anthropic, google
+  model: ${LLM_MODEL:-gpt-4o-mini}
+  temperature: 0.1
   max_tokens: 8192
-  request_timeout: 120          # seconds per LLM request (prevents silent hangs)
-  max_retries: 2
-  # For openai / openai_compatible (DeepSeek, local, etc.)
-  base_url: ""                          # e.g., https://api.deepseek.com/v1
-  api_key: ${OPENAI_API_KEY}            # use env var
-  # For Azure
+  request_timeout: 120
+  max_retries: 3
+  base_url: ${OPENAI_BASE_URL:-}        # e.g. https://api.deepseek.com/v1 or https://openrouter.ai/api/v1
+  api_key: ${OPENAI_API_KEY:-}
   azure_endpoint: ""
   api_version: ""
 
 search:
-  provider: duckduckgo                    # or bing, serper
-  bing_api_key: ${BING_API_KEY}
+  provider: duckduckgo                  # duckduckgo, serper, tavily, brave
+  api_key: ${SEARCH_API_KEY:-}
+  max_results: 8
 
 scraping:
   headless: true
-  browser_timeout: 30
+  browser_timeout: 25
   max_concurrent_jobs: 3
-  max_retries_per_step: 3
-  request_delay_sec: 1.0
-  skip_children_if_records_ge: 0  # skip child pages if parent has this many records (0=disabled)
+  max_detail_concurrency: 5
+  max_retries_per_step: 2
+  request_delay_sec: 0.5
+  max_pagination_pages: 30
+  max_child_pages: 25
+  skip_children_if_records_ge: 0
+  expand_dynamic_pages: true
+  max_load_more_clicks: 10
+  dedup_scope: department               # department, university, global
 
 files:
+  data_dir: "data"
+  db_path: "data/fscout.db"
   input_excel: "universities.xlsx"
   output_excel: "faculty_data.xlsx"
   schema_file: "schema.json"
-  cache_dir: "./cache"
-  cache_enabled: true            # Set to false to disable caching entirely
+  logs_dir: "data/logs"
+  cache_enabled: true
 
 department:
-  discovery_enabled: true                # allow university-only entries
+  discovery_enabled: true

@@ -1,0 +1,407 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "uniform_table",
+      "html_file": "html/uniform_table.html",
+      "base_url": "https://cs.metro.edu/faculty",
+      "university": "Metro University",
+      "department": "Computer Science",
+      "schema_file": "schemas/default.json",
+      "expected_tier": "tier1",
+      "expected_next_page_url": "https://cs.metro.edu/faculty?page=2",
+      "expected_child_page_urls": [
+        "https://cs.metro.edu/faculty/adjunct"
+      ],
+      "expected_records": [
+        {
+          "Title": "Prof.",
+          "English Full Name": "Alice Johnson",
+          "Chinese Full Name": "",
+          "Position": "Professor",
+          "Email": "alice.johnson@cs.metro.edu",
+          "Department": "Computer Science",
+          "Institution": "Metro University",
+          "Profile URL": "https://cs.metro.edu/people/alice-johnson",
+          "Remark": ""
+        },
+        {
+          "Title": "Dr.",
+          "English Full Name": "Brian Chen",
+          "Chinese Full Name": "",
+          "Position": "Associate Professor",
+          "Email": "brian.chen@cs.metro.edu",
+          "Department": "Computer Science",
+          "Institution": "Metro University",
+          "Profile URL": "https://cs.metro.edu/people/brian-chen",
+          "Remark": ""
+        },
+        {
+          "Title": "Prof.",
+          "English Full Name": "Carol Davis",
+          "Chinese Full Name": "",
+          "Position": "Professor",
+          "Email": "carol.davis@cs.metro.edu",
+          "Department": "Computer Science",
+          "Institution": "Metro University",
+          "Profile URL": "https://cs.metro.edu/people/carol-davis",
+          "Remark": ""
+        },
+        {
+          "Title": "Dr.",
+          "English Full Name": "David Patel",
+          "Chinese Full Name": "",
+          "Position": "Assistant Professor",
+          "Email": "david.patel@cs.metro.edu",
+          "Department": "Computer Science",
+          "Institution": "Metro University",
+          "Profile URL": "https://cs.metro.edu/people/david-patel",
+          "Remark": ""
+        },
+        {
+          "Title": "Prof.",
+          "English Full Name": "Elena Garcia",
+          "Chinese Full Name": "",
+          "Position": "Professor",
+          "Email": "elena.garcia@cs.metro.edu",
+          "Department": "Computer Science",
+          "Institution": "Metro University",
+          "Profile URL": "https://cs.metro.edu/people/elena-garcia",
+          "Remark": ""
+        },
+        {
+          "Title": "Dr.",
+          "English Full Name": "Frank Wilson",
+          "Chinese Full Name": "",
+          "Position": "Senior Lecturer",
+          "Email": "frank.wilson@cs.metro.edu",
+          "Department": "Computer Science",
+          "Institution": "Metro University",
+          "Profile URL": "https://cs.metro.edu/people/frank-wilson",
+          "Remark": ""
+        },
+        {
+          "Title": "Dr.",
+          "English Full Name": "Grace Kim",
+          "Chinese Full Name": "",
+          "Position": "Assistant Professor",
+          "Email": "grace.kim@cs.metro.edu",
+          "Department": "Computer Science",
+          "Institution": "Metro University",
+          "Profile URL": "https://cs.metro.edu/people/grace-kim",
+          "Remark": ""
+        },
+        {
+          "Title": "Prof.",
+          "English Full Name": "Henry Zhao",
+          "Chinese Full Name": "",
+          "Position": "Chair Professor",
+          "Email": "henry.zhao@cs.metro.edu",
+          "Department": "Computer Science",
+          "Institution": "Metro University",
+          "Profile URL": "https://cs.metro.edu/people/henry-zhao",
+          "Remark": ""
+        }
+      ],
+      "mock_plan": {
+        "item_selector": "table.faculty-table > tbody > tr",
+        "profile_url_selector": "a.profile",
+        "fields": {
+          "Title": { "selector": "td.col-title", "attr": "text" },
+          "English Full Name": { "selector": "td.col-name", "attr": "text" },
+          "Chinese Full Name": { "selector": "span.cn-name", "attr": "text" },
+          "Position": { "selector": "td.col-pos", "attr": "text" },
+          "Email": { "selector": "a.email", "attr": "mailto" },
+          "Remark": { "selector": "span.remark", "attr": "text" }
+        },
+        "next_page_selector": "a[rel='next']"
+      }
+    },
+    {
+      "name": "bilingual_cards_tier2",
+      "html_file": "html/bilingual_cards_tier2.html",
+      "base_url": "https://www.cs.hku-demo.edu.hk/people",
+      "university": "HKU Demo",
+      "department": "Electrical / Computer Engineering",
+      "schema_file": "schemas/default.json",
+      "expected_tier": "tier2",
+      "max_chunk_chars": 700,
+      "expected_next_page_url": "",
+      "expected_child_page_urls": [],
+      "expected_records": [
+        {
+          "Title": "Prof.",
+          "English Full Name": "Prof. Tai-Man Chan",
+          "Chinese Full Name": "陳大文",
+          "Position": "Chair Professor",
+          "Email": "tmchan@cs.hku-demo.edu.hk",
+          "Department": "Electrical / Computer Engineering",
+          "Institution": "HKU Demo",
+          "Profile URL": "https://www.cs.hku-demo.edu.hk/faculty/tmchan",
+          "Remark": ""
+        },
+        {
+          "Title": "Dr.",
+          "English Full Name": "Dr. Hing-Wah Lam",
+          "Chinese Full Name": "林𠀀明",
+          "Position": "Associate Professor",
+          "Email": "hwlam@cs.hku-demo.edu.hk",
+          "Department": "Electrical / Computer Engineering",
+          "Institution": "HKU Demo",
+          "Profile URL": "https://www.cs.hku-demo.edu.hk/faculty/hwlam",
+          "Remark": ""
+        },
+        {
+          "Title": "Dr.",
+          "English Full Name": "Dr. Mei-Ling Wong",
+          "Chinese Full Name": "黃美玲",
+          "Position": "Assistant Professor",
+          "Email": "",
+          "Department": "Electrical / Computer Engineering",
+          "Institution": "HKU Demo",
+          "Profile URL": "https://www.cs.hku-demo.edu.hk/faculty/mlwong",
+          "Remark": ""
+        },
+        {
+          "Title": "Dr.",
+          "English Full Name": "Dr. Ka-Ho Cheung",
+          "Chinese Full Name": "張家豪",
+          "Position": "Senior Lecturer",
+          "Email": "khcheung@cs.hku-demo.edu.hk",
+          "Department": "Electrical / Computer Engineering",
+          "Institution": "HKU Demo",
+          "Profile URL": "https://www.cs.hku-demo.edu.hk/faculty/khcheung",
+          "Remark": ""
+        }
+      ],
+      "mock_chunks": [
+        {
+          "when_contains_all": ["Tai-Man Chan", "Hing-Wah Lam"],
+          "simulate_truncation": true
+        },
+        {
+          "when_contains_all": ["Hing-Wah Lam", "Mei-Ling Wong"],
+          "simulate_truncation": true
+        },
+        {
+          "when_contains_all": ["Mei-Ling Wong", "Ka-Ho Cheung"],
+          "simulate_truncation": true
+        },
+        {
+          "match_text": "Tai-Man Chan",
+          "records": [
+            {
+              "Title": "Prof.",
+              "English Full Name": "Prof. Tai-Man Chan",
+              "Chinese Full Name": "陳大文",
+              "Position": "Chair Professor",
+              "Email": "tmchan@cs.hku-demo.edu.hk",
+              "Department": null,
+              "Remark": "",
+              "profile_url": "/faculty/tmchan"
+            }
+          ],
+          "next_page_url": "",
+          "child_page_urls": []
+        },
+        {
+          "match_text": "Hing-Wah Lam",
+          "records": [
+            {
+              "Title": "Dr.",
+              "English Full Name": "Dr. Hing-Wah Lam",
+              "Chinese Full Name": "林𠀀明",
+              "Position": "Associate Professor",
+              "Email": "hwlam@cs.hku-demo.edu.hk",
+              "Department": null,
+              "Remark": "",
+              "profile_url": "/faculty/hwlam"
+            }
+          ],
+          "next_page_url": "",
+          "child_page_urls": []
+        },
+        {
+          "match_text": "Mei-Ling Wong",
+          "records": [
+            {
+              "Title": "Dr.",
+              "English Full Name": "Dr. Mei-Ling Wong",
+              "Chinese Full Name": "黃美玲",
+              "Position": "Assistant Professor",
+              "Email": null,
+              "Department": null,
+              "Remark": "",
+              "profile_url": "/faculty/mlwong"
+            }
+          ],
+          "next_page_url": "",
+          "child_page_urls": []
+        },
+        {
+          "match_text": "Ka-Ho Cheung",
+          "records": [
+            {
+              "Title": "Dr.",
+              "English Full Name": "Dr. Ka-Ho Cheung",
+              "Chinese Full Name": "張家豪",
+              "Position": "Senior Lecturer",
+              "Email": "khcheung@cs.hku-demo.edu.hk",
+              "Department": null,
+              "Remark": "",
+              "profile_url": "/faculty/khcheung"
+            }
+          ],
+          "next_page_url": "",
+          "child_page_urls": []
+        },
+        {
+          "match_text": "Amy Ng",
+          "records": [],
+          "next_page_url": "",
+          "child_page_urls": []
+        }
+      ]
+    },
+    {
+      "name": "truncation_split_retry",
+      "html_file": "html/truncation_split_retry.html",
+      "base_url": "https://ece.cambridge-demo.ac.uk/staff",
+      "university": "Cambridge Demo",
+      "department": "Electrical / Computer Engineering",
+      "schema_file": "schemas/with_formula.json",
+      "expected_tier": "tier2",
+      "max_chunk_chars": 900,
+      "expected_next_page_url": "",
+      "expected_child_page_urls": [],
+      "expected_records": [
+        {
+          "Title": "Prof.",
+          "English Full Name": "Prof. Arthur Pendelton",
+          "Chinese Full Name": "",
+          "Position": "Professor of Signal Processing",
+          "Email": "a.pendelton@ece.cambridge-demo.ac.uk",
+          "Department": "Electrical / Computer Engineering",
+          "Institution": "Cambridge Demo",
+          "Profile URL": "https://ece.cambridge-demo.ac.uk/staff/pendelton",
+          "Remark": ""
+        },
+        {
+          "Title": "Dr.",
+          "English Full Name": "Dr. Beatrice Vance",
+          "Chinese Full Name": "",
+          "Position": "Associate Professor of Photonics",
+          "Email": "b.vance@ece.cambridge-demo.ac.uk",
+          "Department": "Electrical / Computer Engineering",
+          "Institution": "Cambridge Demo",
+          "Profile URL": "https://ece.cambridge-demo.ac.uk/staff/vance",
+          "Remark": ""
+        },
+        {
+          "Title": "Prof.",
+          "English Full Name": "Prof. Charles Darwin",
+          "Chinese Full Name": "",
+          "Position": "Professor of Bioengineering",
+          "Email": "c.darwin@ece.cambridge-demo.ac.uk",
+          "Department": "Electrical / Computer Engineering",
+          "Institution": "Cambridge Demo",
+          "Profile URL": "https://ece.cambridge-demo.ac.uk/staff/darwin",
+          "Remark": ""
+        },
+        {
+          "Title": "Dr.",
+          "English Full Name": "Dr. Diana Prince",
+          "Chinese Full Name": "",
+          "Position": "Lecturer in Control Systems",
+          "Email": "d.prince@ece.cambridge-demo.ac.uk",
+          "Department": "Electrical / Computer Engineering",
+          "Institution": "Cambridge Demo",
+          "Profile URL": "https://ece.cambridge-demo.ac.uk/staff/prince",
+          "Remark": ""
+        }
+      ],
+      "mock_chunks": [
+        {
+          "when_contains_all": ["Arthur Pendelton", "Beatrice Vance"],
+          "simulate_truncation": true
+        },
+        {
+          "when_contains_all": ["Beatrice Vance", "Charles Darwin"],
+          "simulate_truncation": true
+        },
+        {
+          "when_contains_all": ["Charles Darwin", "Diana Prince"],
+          "simulate_truncation": true
+        },
+        {
+          "match_text": "Arthur Pendelton",
+          "records": [
+            {
+              "Title": "Prof.",
+              "English Full Name": "Prof. Arthur Pendelton",
+              "Chinese Full Name": "",
+              "Position": "Professor of Signal Processing",
+              "Email": "a.pendelton@ece.cambridge-demo.ac.uk",
+              "Department": null,
+              "Remark": "",
+              "profile_url": "/staff/pendelton"
+            }
+          ],
+          "next_page_url": "",
+          "child_page_urls": []
+        },
+        {
+          "match_text": "Beatrice Vance",
+          "records": [
+            {
+              "Title": "Dr.",
+              "English Full Name": "Dr. Beatrice Vance",
+              "Chinese Full Name": "",
+              "Position": "Associate Professor of Photonics",
+              "Email": "b.vance@ece.cambridge-demo.ac.uk",
+              "Department": null,
+              "Remark": "",
+              "profile_url": "/staff/vance"
+            }
+          ],
+          "next_page_url": "",
+          "child_page_urls": []
+        },
+        {
+          "match_text": "Charles Darwin",
+          "records": [
+            {
+              "Title": "Prof.",
+              "English Full Name": "Prof. Charles Darwin",
+              "Chinese Full Name": "",
+              "Position": "Professor of Bioengineering",
+              "Email": "c.darwin@ece.cambridge-demo.ac.uk",
+              "Department": null,
+              "Remark": "",
+              "profile_url": "/staff/darwin"
+            }
+          ],
+          "next_page_url": "",
+          "child_page_urls": []
+        },
+        {
+          "match_text": "Diana Prince",
+          "records": [
+            {
+              "Title": "Dr.",
+              "English Full Name": "Dr. Diana Prince",
+              "Chinese Full Name": "",
+              "Position": "Lecturer in Control Systems",
+              "Email": "d.prince@ece.cambridge-demo.ac.uk",
+              "Department": null,
+              "Remark": "",
+              "profile_url": "/staff/prince"
+            }
+          ],
+          "next_page_url": "",
+          "child_page_urls": []
+        }
+      ]
+    }
+  ]
+}

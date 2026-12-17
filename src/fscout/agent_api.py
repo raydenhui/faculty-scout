@@ -1,114 +1,140 @@
-﻿"""Programmatic, agent-friendly API for fscout.
+"""Programmatic async envelope facade for Faculty Scout backed by FScoutService.
 
-Every function returns a plain JSON-serializable dict with a consistent
-envelope so AI agents (and scripts) can consume results without parsing
-Rich console output.
-
-Envelope shape:
-    {"success": bool, "data": {...}} on success
-    {"success": false, "error": {"code": str, "message": str}} on failure
-
-All functions are async and manage their own cache lifecycle so they
-can be called standalone from an MCP server, a script, or the CLI.
+Every function returns a JSON-serializable envelope:
+    {"success": True, "data": ...}
+    {"success": False, "error": {"code": str, "message": str}}
 """
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
-from .cache import CacheManager
-from .config import load_config
 from .logging_config import get_logger
-from .schema import load_schema
+from .service import ConflictError, FScoutService, NotFoundError, ValidationError
 
-log = get_logger("agent_api")
+_log = get_logger("agent_api")
 
 
 def ok(data: Any) -> dict[str, Any]:
+    """Build a success envelope."""
     return {"success": True, "data": data}
 
 
 def err(code: str, message: str, **extra: Any) -> dict[str, Any]:
+    """Build a structured failure envelope."""
     return {"success": False, "error": {"code": code, "message": message, **extra}}
+
+
+def _map_exception(exc: Exception, *, default_code: str = "INTERNAL_ERROR") -> dict[str, Any]:
+    if isinstance(exc, ConflictError):
+        return err("CONFLICT", str(exc))
+    if isinstance(exc, (NotFoundError, FileNotFoundError)):
+        return err("NOT_FOUND", str(exc))
+    if isinstance(exc, (ValidationError, ValueError)):
+        return err("VALIDATION_ERROR", str(exc))
+    _log.error("agent_api operation failed (%s): %s", default_code, exc)
+    return err(default_code, str(exc))
+
+
+async def init_workspace(
+    config_path: str = "config.yaml",
+    force: bool = False,
+) -> dict[str, Any]:
+    """Initialize config, schema, template Excel, and SQLite workspace."""
+    try:
+        data = await FScoutService(config_path).init_workspace(force=force)
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
+
+
+async def doctor(config_path: str = "config.yaml") -> dict[str, Any]:
+    """Run workspace health checks."""
+    try:
+        data = await FScoutService(config_path).doctor()
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
+
+
+async def validate_config(config_path: str = "config.yaml") -> dict[str, Any]:
+    """Validate config.yaml and schema.json."""
+    try:
+        data = await FScoutService(config_path).validate_config()
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
+
+
+async def show_config(config_path: str = "config.yaml") -> dict[str, Any]:
+    """Return resolved config with secrets masked."""
+    try:
+        data = await FScoutService(config_path).show_config()
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
 
 
 async def run(
     config_path: str = "config.yaml",
     force: bool = False,
+    retry_failed: bool = False,
 ) -> dict[str, Any]:
-    """Run the full scrape pipeline. Returns per-job results + summary."""
-    cfg = load_config(config_path)
-    cache = CacheManager(cfg.files.cache_dir)
-    schema = load_schema(cfg.files.schema_file)
-
+    """Run the full scrape pipeline over runnable targets."""
     try:
-        from .pipeline import run_pipeline
-
-        summary = await run_pipeline(cfg, schema, cache, force=force)
-        return ok({"summary": summary})
-    except Exception as e:
-        log.error("run failed: %s", e)
-        return err("PIPELINE_ERROR", str(e))
-    finally:
-        cache.close()
+        summary = await FScoutService(config_path).run_foreground(
+            force=force,
+            clear_status=False,
+            retry_failed=retry_failed,
+        )
+        return ok(summary)
+    except Exception as exc:
+        return _map_exception(exc, default_code="PIPELINE_ERROR")
 
 
 async def clear_and_run(
     config_path: str = "config.yaml",
     force: bool = False,
+    retry_failed: bool = False,
 ) -> dict[str, Any]:
-    """Clear all target statuses in the input Excel, then run the full pipeline."""
-    cfg = load_config(config_path)
-    cache = CacheManager(cfg.files.cache_dir)
-    schema = load_schema(cfg.files.schema_file)
-
+    """Reset all target statuses to pending and run the full pipeline."""
     try:
-        from .pipeline import clear_all_status, run_pipeline
-
-        cleared = clear_all_status(cfg.files.input_excel)
-        summary = await run_pipeline(cfg, schema, cache, force=force)
-        return ok({"cleared": cleared, "summary": summary})
-    except Exception as e:
-        log.error("clear_and_run failed: %s", e)
-        return err("PIPELINE_ERROR", str(e))
-    finally:
-        cache.close()
+        summary = await FScoutService(config_path).run_foreground(
+            force=force,
+            clear_status=True,
+            retry_failed=retry_failed,
+        )
+        return ok(summary)
+    except Exception as exc:
+        return _map_exception(exc, default_code="PIPELINE_ERROR")
 
 
 async def discover_departments(
-    university: str,
+    university: str | None = None,
     link: str | None = None,
     config_path: str = "config.yaml",
 ) -> dict[str, Any]:
-    """Discover academic departments for a university via LLM."""
-    if not university or not university.strip():
-        return err("INVALID_INPUT", "university is required")
-
-    cfg = load_config(config_path)
-    from .llm_factory import get_llm
-    from .scraper_graph import _discover_departments_impl
-
+    """Discover academic departments for one university or all pending university-only targets."""
     try:
-        llm = get_llm(cfg.llm)
-    except Exception as e:
-        return err("LLM_SETUP_ERROR", str(e))
+        data = await FScoutService(config_path).discover_departments(
+            university,
+            link=link or "",
+        )
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc, default_code="DISCOVERY_ERROR")
 
+
+async def discover_urls(
+    config_path: str = "config.yaml",
+    retry_failed: bool = False,
+) -> dict[str, Any]:
+    """Discover listing URLs for runnable department targets missing a link."""
     try:
-        state: dict[str, Any] = {
-            "university": university.strip(),
-            "page_url": link.strip() if link and link.strip().startswith("http") else "",
-        }
-        result = await _discover_departments_impl(state, cfg, llm, None)
-        departments = result.get("discovered_departments", [])
-        return ok({
-            "university": university.strip(),
-            "departments": departments,
-            "count": len(departments),
-        })
-    except Exception as e:
-        return err("DISCOVERY_ERROR", str(e))
+        data = await FScoutService(config_path).discover_urls(retry_failed=retry_failed)
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc, default_code="DISCOVERY_ERROR")
 
 
 async def add_target(
@@ -117,174 +143,177 @@ async def add_target(
     link: str | None = None,
     config_path: str = "config.yaml",
 ) -> dict[str, Any]:
-    """Add a scrape target (university + optional department + link) to the input Excel."""
-    if not university or not university.strip():
-        return err("INVALID_INPUT", "university is required")
-
-    cfg = load_config(config_path)
-    path = Path(cfg.files.input_excel)
-
+    """Add or update a scrape target in SQLite (and sync Excel if present)."""
     try:
-        import pandas as pd
-
-        university = university.strip()
-        dept = department.strip() if department and department.strip() else None
-
-        if path.exists():
-            df = pd.read_excel(path, sheet_name=0)
-            df = df.where(pd.notna(df), None)
-            df.columns = [str(c).strip().lower().replace(" ", "_") for c in df.columns]
-
-            new_row: dict[str, Any] = {"university_name": university}
-            if "department_name" in df.columns:
-                new_row["department_name"] = dept
-            if "link" in df.columns:
-                new_row["link"] = link.strip() if link else None
-            if "status" in df.columns:
-                new_row["status"] = None
-
-            df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
-            df.columns = [c.replace("_", " ").title() for c in df.columns]
-        else:
-            cols = ["University Name"]
-            vals: list[Any] = [university]
-            if dept:
-                cols.append("Department Name")
-                vals.append(dept)
-            if link:
-                cols.append("Link")
-                vals.append(link.strip())
-            df = pd.DataFrame([vals], columns=cols)
-
-        df.to_excel(path, index=False)
-        return ok({"university": university, "department": dept, "link": link})
-    except Exception as e:
-        return err("ADD_TARGET_ERROR", str(e))
+        data = await FScoutService(config_path).add_target(
+            university,
+            department or "",
+            link=link or "",
+        )
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
 
 
-async def list_targets(config_path: str = "config.yaml") -> dict[str, Any]:
-    """List all configured scrape targets and their status from the input Excel."""
-    cfg = load_config(config_path)
+async def remove_target(
+    university: str,
+    department: str | None = None,
+    config_path: str = "config.yaml",
+) -> dict[str, Any]:
+    """Remove a scrape target from SQLite."""
     try:
-        from .pipeline import read_targets
+        data = await FScoutService(config_path).remove_target(
+            university,
+            department or "",
+        )
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
 
-        targets = read_targets(cfg.files.input_excel)
-        status_counts: dict[str, int] = {}
-        for t in targets:
-            st = t.get("status") or "pending"
-            status_counts[st] = status_counts.get(st, 0) + 1
 
-        return ok({
-            "targets": [{k: v for k, v in t.items() if k != "_row_index"} for t in targets],
-            "total": len(targets),
-            "status_counts": status_counts,
-        })
-    except Exception as e:
-        return err("LIST_TARGETS_ERROR", str(e))
+async def list_targets(
+    config_path: str = "config.yaml",
+    status: str | None = None,
+    university: str | None = None,
+) -> dict[str, Any]:
+    """List configured targets and status counts."""
+    try:
+        data = await FScoutService(config_path).list_targets(
+            status=status,
+            university=university,
+        )
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
+
+
+async def import_targets(
+    path: str | None = None,
+    config_path: str = "config.yaml",
+) -> dict[str, Any]:
+    """Import target rows from an Excel workbook into SQLite."""
+    try:
+        data = await FScoutService(config_path).import_targets_excel(path)
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
+
+
+async def export_targets(
+    path: str | None = None,
+    config_path: str = "config.yaml",
+) -> dict[str, Any]:
+    """Sync SQLite targets out to an Excel workbook."""
+    try:
+        data = await FScoutService(config_path).export_targets_excel(path)
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
+
+
+async def reset_targets(config_path: str = "config.yaml") -> dict[str, Any]:
+    """Reset all target statuses to pending."""
+    try:
+        data = await FScoutService(config_path).reset_targets()
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
 
 
 async def get_status(config_path: str = "config.yaml") -> dict[str, Any]:
-    """Get current job statuses, summary counts, and recent run history."""
-    cfg = load_config(config_path)
+    """Return target status counts, failed target details, active run, and recent runs."""
     try:
-        from .pipeline import read_targets
-
-        targets = read_targets(cfg.files.input_excel)
-        stats = {"completed": 0, "failed": 0, "skipped": 0, "pending": 0, "total": len(targets)}
-        failed_details: list[dict[str, Any]] = []
-
-        for t in targets:
-            st = str(t.get("status", "")).lower() if t.get("status") else ""
-            if "failed" in st or "error" in st:
-                stats["failed"] += 1
-                failed_details.append({
-                    "university": t["university"],
-                    "department": t.get("department"),
-                    "error": st,
-                })
-            elif st == "skipped":
-                stats["skipped"] += 1
-            elif st == "completed":
-                stats["completed"] += 1
-            else:
-                stats["pending"] += 1
-
-        return ok({"stats": stats, "failed_details": failed_details})
-    except Exception as e:
-        return err("STATUS_ERROR", str(e))
+        data = await FScoutService(config_path).get_status()
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
 
 
 async def get_results(
     config_path: str = "config.yaml",
     university: str | None = None,
     department: str | None = None,
+    include_removed: bool = False,
 ) -> dict[str, Any]:
-    """Get extracted faculty records, optionally filtered by university/department."""
-    cfg = load_config(config_path)
+    """Query extracted faculty records filtered by optional university/department."""
     try:
-        import pandas as pd
+        data = await FScoutService(config_path).get_results(
+            university=university,
+            department=department,
+            include_removed=include_removed,
+        )
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
 
-        path = Path(cfg.files.output_excel)
-        if not path.exists():
-            return ok({"records": [], "total": 0})
 
-        df = pd.read_excel(path, sheet_name=0)
-        df = df.where(pd.notna(df), None)
-        records: list[dict[str, Any]] = []
-        for _, row in df.iterrows():
-            rec = {}
-            for col_name, val in row.items():
-                if col_name.startswith("_") and col_name.endswith("_source_key"):
-                    continue
-                if val is not None and str(val) not in ("", "nan", "None"):
-                    rec[str(col_name)] = val
-            if not rec:
-                continue
-            if university and university.strip():
-                inst = str(rec.get("Institution", rec.get("institution", "")))
-                if inst.lower() != university.strip().lower():
-                    continue
-            if department and department.strip():
-                dept = str(rec.get("Department", rec.get("department", "")))
-                if dept.lower() != department.strip().lower():
-                    continue
-            records.append(rec)
-
-        return ok({"records": records, "total": len(records)})
-    except Exception as e:
-        return err("RESULTS_ERROR", str(e))
+async def get_changes(
+    config_path: str = "config.yaml",
+    run_id: str | None = None,
+    university: str | None = None,
+    limit: int = 500,
+) -> dict[str, Any]:
+    """Query change audit events."""
+    try:
+        data = await FScoutService(config_path).get_changes(
+            run_id=run_id,
+            university=university,
+            limit=limit,
+        )
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
 
 
 async def export(
     config_path: str = "config.yaml",
     fmt: str = "excel",
     output_path: str | None = None,
+    include_changes: bool = False,
 ) -> dict[str, Any]:
-    """Export faculty records to Excel or JSON from the output file."""
-    cfg = load_config(config_path)
-
-    if fmt == "json":
-        out = Path(output_path or "faculty_data.json")
-        try:
-            import pandas as pd
-            path = Path(cfg.files.output_excel)
-            if path.exists():
-                df = pd.read_excel(path, sheet_name=0)
-                records = df.where(pd.notna(df), None).to_dict(orient="records")
-                records = [{str(k): v for k, v in r.items() if v is not None and str(v) != "nan"} for r in records]
-            else:
-                records = []
-            out.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
-            return ok({"format": "json", "path": str(out), "count": len(records)})
-        except Exception as e:
-            return err("EXPORT_ERROR", str(e))
-
-    schema = load_schema(cfg.files.schema_file)
-    from .exporter import export_to_excel
-
-    out_path = output_path or cfg.files.output_excel
+    """Export active faculty records to `excel`, `json`, or `csv`."""
     try:
-        count = await export_to_excel(None, schema, out_path)
-        return ok({"format": "excel", "path": str(out_path), "count": count})
-    except Exception as e:
-        return err("EXPORT_ERROR", str(e))
+        data = await FScoutService(config_path).export_results(
+            fmt=fmt,
+            output_path=output_path,
+            include_changes=include_changes,
+        )
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc, default_code="EXPORT_ERROR")
+
+
+async def get_job(job_id: str, config_path: str = "config.yaml") -> dict[str, Any]:
+    """Fetch a run/job record by ID."""
+    try:
+        data = await FScoutService(config_path).get_job(job_id)
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
+
+
+async def list_jobs(config_path: str = "config.yaml", limit: int = 50) -> dict[str, Any]:
+    """List recent run/job records."""
+    try:
+        data = await FScoutService(config_path).list_jobs(limit=limit)
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
+
+
+async def cache_stats(config_path: str = "config.yaml") -> dict[str, Any]:
+    """Return SQLite snapshot cache stats."""
+    try:
+        data = await FScoutService(config_path).cache_stats()
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)
+
+
+async def clear_cache(config_path: str = "config.yaml") -> dict[str, Any]:
+    """Clear all SQLite page snapshots."""
+    try:
+        data = await FScoutService(config_path).clear_cache()
+        return ok(data)
+    except Exception as exc:
+        return _map_exception(exc)

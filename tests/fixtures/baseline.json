@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "cases_count": 3,
+  "metrics": {
+    "record_recall": 1.0,
+    "record_precision": 1.0,
+    "required_field_accuracy": 1.0,
+    "all_field_accuracy": 1.0
+  },
+  "cases": {
+    "uniform_table": {
+      "tier": "tier1",
+      "record_recall": 1.0,
+      "record_precision": 1.0,
+      "required_field_accuracy": 1.0,
+      "all_field_accuracy": 1.0
+    },
+    "bilingual_cards_tier2": {
+      "tier": "tier2",
+      "record_recall": 1.0,
+      "record_precision": 1.0,
+      "required_field_accuracy": 1.0,
+      "all_field_accuracy": 1.0
+    },
+    "truncation_split_retry": {
+      "tier": "tier2",
+      "record_recall": 1.0,
+      "record_precision": 1.0,
+      "required_field_accuracy": 1.0,
+      "all_field_accuracy": 1.0
+    }
+  }
+}

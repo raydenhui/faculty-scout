@@ -1,10 +1,3 @@
-# gitignore template for LangChain products, e.g., LangGraph, LangSmith
-# website: https://www.langchain.com/
-# website: https://www.langchain.com/langgraph
-
-# LangGraph
-.langgraph_api/
-
 # Python
 __pycache__/
 *.py[cod]
@@ -21,9 +14,19 @@ dist/
 venv/
 env/
 
-# Testing
+# Secrets & local config
+.env
+.env.*
+!.env.example
+schema.json
+
+# Testing & type-checking caches
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .coverage
+coverage.xml
+pytest.xml
 htmlcov/
 .tox/
 
@@ -32,14 +35,19 @@ htmlcov/
 .idea/
 *.swp
 
-# Project data files
-*.db
-faculty_data.xlsx
-universities.xlsx
+# Project runtime data & exports
+data/
 cache/
-
-# Specs
-/spec
+logs/
+*.db
+*.db-shm
+*.db-wal
+*.lock
+faculty_data.xlsx
+faculty_data.json
+faculty_data.csv
+universities.xlsx
+.fscout_chat_history
 
 # Logs
 *.log

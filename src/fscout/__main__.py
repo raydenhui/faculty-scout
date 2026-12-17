@@ -1,4 +1,4 @@
-﻿"""Allow running via ``python -m scout``."""
+"""Allow running via ``python -m fscout``."""
 
 from __future__ import annotations
 

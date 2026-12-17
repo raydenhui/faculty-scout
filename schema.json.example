@@ -3,34 +3,40 @@
     {
       "name": "Title",
       "type": "extracted",
-      "hint": "The person's title, e.g. Dr., Prof., etc. If the person is professor but has no title, use 'Prof.' as the title. If the person is not a professor, leave blank.",
-      "validation": { "max_length": 30 }
+      "hint": "Academic title such as Prof., Dr., or empty if not shown.",
+      "validation": { "max_length": 40 }
     },
     {
       "name": "English Full Name",
       "type": "extracted",
-      "hint": "The professor's full name in English, e.g. John Smith",
+      "hint": "The faculty member's full name in English.",
       "required": true
+    },
+    {
+      "name": "Chinese Full Name",
+      "type": "extracted",
+      "hint": "The faculty member's Chinese name if listed, otherwise empty.",
+      "validation": { "contains_cjk": true }
     },
     {
       "name": "Position",
       "type": "extracted",
-      "hint": "The professor's position or rank, e.g. Associate Professor",
+      "hint": "Academic rank or position, e.g. Associate Professor.",
       "validation": { "max_length": 200 }
     },
     {
       "name": "Email",
       "type": "extracted",
-      "hint": "Email address, usually from the university domain",
+      "hint": "University email address.",
       "required": true,
-      "validation": { "regex": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$" }
+      "validation": { "email": true }
     },
     {
       "name": "Department",
       "type": "fallback",
-      "hint": "The official department name, not including the faculty or school name, e.g. Department of Computer Science",
-      "validation": { "max_length": 100 },
-      "value_from": "department"
+      "hint": "Official department name.",
+      "value_from": "department",
+      "validation": { "max_length": 150 }
     },
     {
       "name": "Institution",
@@ -38,9 +44,14 @@
       "value_from": "university_name"
     },
     {
+      "name": "Profile URL",
+      "type": "static",
+      "value_from": "profile_url"
+    },
+    {
       "name": "Remark",
       "type": "extracted",
-      "hint": "Any additional information about the scraping process. If not available, leave blank."
+      "hint": "Notable status or email protection note if relevant, otherwise empty."
     }
   ],
   "dedup_keys": ["Email"]
