@@ -29,7 +29,7 @@ jobs:
 
       - name: Create virtual environment and install dependencies
         run: |
-          uv venv .venv --python 3.12
+          uv venv .venv --python 3.12 --clear
           uv pip install --python .venv/bin/python -e ".[dev,api,mcp]"
 
       - name: Lint with ruff
