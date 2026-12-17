@@ -1,33 +1,32 @@
-# ---- docker-compose for faculty-scout ----
+# ---- docker-compose for Faculty Scout v2 ----
 #
 # Runs the REST API server by default on port 8000.
-# For the MCP server (SSE), set FSC_MODE=mcp or override the command.
+# Switch transport via FSC_MODE:
+#   FSC_MODE=api       -> REST API on :8000 (default)
+#   FSC_MODE=mcp       -> MCP SSE server on :8000 (/sse)
+#   FSC_MODE=mcp-http  -> MCP Streamable HTTP server on :8000 (/mcp)
 #
-# Startup:
-#   docker compose up -d --build faculty-scout
+# Quick start:
+#   mkdir -p data
+#   docker compose up -d --build
 #
-# n8n integration (same Docker network):
-#   REST:  POST http://faculty-scout:8000/api/run
-#   MCP:   http://faculty-scout:8000/sse  (when FSC_MODE=mcp)
-#
+# Custom workspace files (optional):
+#   Place config.yaml, schema.json, or universities.xlsx inside ./data/
+#   and set FSCOUT_CONFIG=/app/data/config.yaml in .env.
 
 services:
   faculty-scout:
     build: .
     container_name: faculty-scout
+    init: true
     restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
     environment:
-      FSC_MODE: ${FSC_MODE:-api}          # "api" or "mcp"
+      FSC_MODE: ${FSC_MODE:-api}
+      FSCOUT_CONFIG: ${FSCOUT_CONFIG:-/app/config.yaml}
     ports:
       - "8000:8000"
     volumes:
-      # Mount your input/output Excel files and config
-      - ./universities.xlsx:/app/universities.xlsx
-      - ./faculty_data.xlsx:/app/faculty_data.xlsx
-      - ./config.yaml:/app/config.yaml
-      - ./schema.json:/app/schema.json
-      # Persist the cache across restarts
-      - scout_cache:/app/cache
-
-volumes:
-  scout_cache:
+      - ./data:/app/data

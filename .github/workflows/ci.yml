@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Lint, typecheck, and offline tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Create virtual environment and install dependencies
+        run: |
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python -e ".[dev,api,mcp]"
+
+      - name: Lint with ruff
+        run: .venv/bin/ruff check src tests scripts
+
+      - name: Type-check with mypy
+        run: .venv/bin/mypy src
+
+      - name: Run offline tests with coverage
+        run: .venv/bin/pytest --cov=fscout --cov-fail-under=70 --junitxml=pytest.xml
+
+      - name: Enforce minimum validation test count
+        env:
+          MINIMUM_VALIDATION_TESTS: "140"
+        run: |
+          .venv/bin/python - <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          xml_path = Path("pytest.xml")
+          if not xml_path.is_file():
+              print("ERROR: pytest.xml was not generated.", file=sys.stderr)
+              sys.exit(1)
+
+          root = ET.parse(xml_path).getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall(".//testsuite")
+          if not suites:
+              print("ERROR: No <testsuite> entries found in pytest.xml.", file=sys.stderr)
+              sys.exit(1)
+
+          total = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          floor = int(os.environ["MINIMUM_VALIDATION_TESTS"])
+
+          print(
+              f"Tests run: {total} (floor: {floor}), "
+              f"failures: {failures}, errors: {errors}, skipped: {skipped}"
+          )
+          if failures > 0 or errors > 0 or skipped > 0:
+              print("ERROR: Offline CI suite must have 0 failures, 0 errors, and 0 skips.", file=sys.stderr)
+              sys.exit(1)
+          if total < floor:
+              print(
+                  f"ERROR: Only {total} tests ran, below floor {floor}. "
+                  "A test was deleted or skipped.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          PY
+
+      - name: Verify clean working tree and no CWD pollution
+        run: |
+          status="$(git status --porcelain)"
+          if [ -n "$status" ]; then
+            echo "ERROR: Working tree is dirty after tests:"
+            echo "$status"
+            exit 1
+          fi
+          leaked=""
+          for path in data logs cache faculty_data.json faculty_data.xlsx faculty_data.csv universities.xlsx schema.json .fscout_chat_history; do
+            if [ -e "$path" ]; then
+              leaked="$leaked $path"
+            fi
+          done
+          for path in *.db *.db-shm *.db-wal *.lock; do
+            if [ -e "$path" ]; then
+              leaked="$leaked $path"
+            fi
+          done
+          if [ -n "$leaked" ]; then
+            echo "ERROR: Tests wrote stray runtime files to repo root:$leaked"
+            exit 1
+          fi
+
+      - name: Upload pytest JUnit artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-results
+          path: pytest.xml
+          if-no-files-found: ignore
+          retention-days: 14
