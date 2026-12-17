@@ -164,6 +164,6 @@ CI verifies both `git status --porcelain` and absence of leaked runtime files (`
 1. **Static checks**: `.venv/bin/ruff check src tests scripts` and `.venv/bin/mypy src`.
 2. **Line coverage floor**: `.venv/bin/pytest --cov=fscout --cov-fail-under=70 --junitxml=pytest.xml`.
 3. **Test-count floor**: parses `pytest.xml` and fails if total executed tests fall below
-   `MINIMUM_VALIDATION_TESTS` (initially `140`, raised as new milestones land) or if any test fails,
+   `MINIMUM_VALIDATION_TESTS` (`195`) or if any test fails,
    errors, or skips.
 4. **Clean working tree**: fails if tests modify tracked files or leave stray runtime files in CWD.

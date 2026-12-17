@@ -43,7 +43,7 @@ jobs:
 
       - name: Enforce minimum validation test count
         env:
-          MINIMUM_VALIDATION_TESTS: "140"
+          MINIMUM_VALIDATION_TESTS: "195"
         run: |
           .venv/bin/python - <<'PY'
           import os

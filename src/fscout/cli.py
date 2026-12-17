@@ -1,299 +1,905 @@
-﻿"""Click-based CLI entry point for fscout."""
+"""Click-based CLI entry point for Faculty Scout backed by FScoutService."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
 import sys
 import warnings
+from collections.abc import Callable, Coroutine
+from pathlib import Path
+from typing import Any
 
 import click
 from rich.console import Console
+from rich.progress import BarColumn, Progress, SpinnerColumn, TaskID, TaskProgressColumn, TextColumn
+from rich.table import Table
 
 from . import __version__
-from .cache import CacheManager
-from .config import load_config, mask_secrets
+from .config import load_config
 from .logging_config import configure as configure_logging
-from .schema import load_schema
+from .models import ProgressEvent
+from .service import ConflictError, FScoutService, NotFoundError, ValidationError
 
-console = Console()
+
+def _stdout_console() -> Console:
+    return Console()
 
 
-def _run_async(coro):
-    """Run an async coroutine with proper event-loop cleanup on Windows."""
+def _stderr_console() -> Console:
+    return Console(stderr=True)
+
+
+def _run_async[T](coro: Coroutine[Any, Any, T]) -> T:
+    """Run a coroutine on a dedicated loop with clean async teardown."""
     warnings.filterwarnings("ignore", category=ResourceWarning)
+    with asyncio.Runner() as runner:
+        result = runner.run(coro)
+        with contextlib.suppress(Exception):
+            runner.run(asyncio.sleep(0))
+        return result
+
+
+def _resolve_config_path(ctx: click.Context, config_path: str | None) -> str:
+    if config_path is not None and config_path.strip():
+        return config_path
+    if isinstance(ctx.obj, dict):
+        parent_cfg = ctx.obj.get("config_path")
+        if isinstance(parent_cfg, str) and parent_cfg.strip():
+            return parent_cfg
+    env_cfg = os.environ.get("FSCOUT_CONFIG", "").strip()
+    return env_cfg or "config.yaml"
+
+
+def _resolve_logs_dir(config_path: str) -> Path:
     try:
-        with asyncio.Runner() as runner:
-            result = runner.run(coro)
-            try:
-                runner.run(asyncio.sleep(0))
-            except Exception:
-                pass
-            return result
+        return load_config(config_path, strict=False).logs_dir_path
+    except Exception:
+        return Path(config_path).resolve().parent / "data" / "logs"
+
+
+def _configure_cli_logging(
+    config_path: str,
+    *,
+    verbose: bool = False,
+    debug: bool = False,
+    json_out: bool = False,
+) -> None:
+    logs_dir = _resolve_logs_dir(config_path) if debug else None
+    configure_logging(verbose=verbose, debug=debug, logs_dir=logs_dir, json_mode=json_out)
+
+
+def _error_code(exc: Exception) -> str:
+    if isinstance(exc, ConflictError):
+        return "CONFLICT"
+    if isinstance(exc, (NotFoundError, FileNotFoundError)):
+        return "NOT_FOUND"
+    if isinstance(exc, (ValidationError, ValueError)):
+        return "VALIDATION_ERROR"
+    return "INTERNAL_ERROR"
+
+
+def _emit_json(payload: dict[str, Any]) -> None:
+    click.echo(json.dumps(payload, ensure_ascii=False, default=str))
+
+
+def _execute[T](
+    coro_factory: Callable[[], Coroutine[Any, Any, T]],
+    *,
+    json_out: bool,
+) -> T:
+    try:
+        return _run_async(coro_factory())
     except KeyboardInterrupt:
-        pass
-
-
-def _emit_json(result: dict) -> None:
-    """Print a structured result as JSON to stdout and exit accordingly."""
-    click.echo(json.dumps(result, ensure_ascii=False, default=str))
-    if not result.get("success", False):
+        if json_out:
+            _emit_json({"success": False, "error": {"code": "INTERRUPTED", "message": "Interrupted by user"}})
+        else:
+            _stderr_console().print("[yellow]Interrupted.[/]")
+        sys.exit(130)
+    except Exception as exc:
+        if json_out:
+            _emit_json({"success": False, "error": {"code": _error_code(exc), "message": str(exc)}})
+        else:
+            _stderr_console().print(f"[red]Error:[/] {exc}")
         sys.exit(1)
+
+
+def _config_option(func: Callable[..., Any]) -> Callable[..., Any]:
+    return click.option(
+        "-c",
+        "--config",
+        "config_path",
+        default=None,
+        show_default="config.yaml",
+        envvar="FSCOUT_CONFIG",
+        help="Path to config.yaml.",
+    )(func)
+
+
+def _json_option(func: Callable[..., Any]) -> Callable[..., Any]:
+    return click.option(
+        "--json",
+        "json_out",
+        is_flag=True,
+        default=False,
+        help="Emit machine-readable JSON to stdout.",
+    )(func)
+
+
+def _run_with_progress(
+    call: Callable[[Callable[[ProgressEvent], None] | None], Coroutine[Any, Any, dict[str, Any]]],
+    *,
+    json_out: bool,
+    initial_label: str,
+) -> dict[str, Any]:
+    if json_out:
+        return _execute(lambda: call(None), json_out=True)
+
+    async def _with_bar() -> dict[str, Any]:
+        err_console = _stderr_console()
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TaskProgressColumn(),
+            console=err_console,
+            transient=True,
+        ) as progress:
+            task_id: TaskID = progress.add_task(initial_label, total=None)
+
+            def _on_progress(event: ProgressEvent) -> None:
+                desc = event.message or event.stage
+                if event.total > 0:
+                    progress.update(task_id, total=event.total, completed=event.done, description=desc)
+                else:
+                    progress.update(task_id, description=desc)
+
+            return await call(_on_progress)
+
+    return _execute(_with_bar, json_out=False)
+
+
+def _resolve_department_arg(department_arg: str, department_opt: str | None) -> str:
+    if department_opt is not None and department_arg:
+        if department_opt.strip() != department_arg.strip():
+            raise click.UsageError("Specify department either positionally or via --department, not both.")
+        return department_opt.strip()
+    if department_opt is not None:
+        return department_opt.strip()
+    return department_arg.strip()
+
+
+def _print_run_summary(summary: dict[str, Any]) -> None:
+    console = _stdout_console()
+    changes = summary.get("changes") or {}
+    console.print(
+        f"[bold]Run {summary.get('run_id', '')}[/]: "
+        f"[green]{summary.get('successful', 0)} ok[/], "
+        f"[yellow]{summary.get('skipped', 0)} skipped[/], "
+        f"[red]{summary.get('failed', 0)} failed[/] "
+        f"(total {summary.get('total', 0)})"
+    )
+    if any(changes.get(k, 0) for k in ("added", "updated", "removed", "reappeared")):
+        console.print(
+            "Changes: "
+            f"+{changes.get('added', 0)} added, "
+            f"~{changes.get('updated', 0)} updated, "
+            f"-{changes.get('removed', 0)} removed, "
+            f"^{changes.get('reappeared', 0)} reappeared"
+        )
+    if summary.get("failures_log"):
+        console.print(f"[yellow]Failure log:[/] {summary['failures_log']}")
 
 
 @click.group()
 @click.version_option(__version__, prog_name="fscout")
-def cli() -> None:
-    """fscout – AI-driven faculty information scraper."""
+@_config_option
+@click.pass_context
+def cli(ctx: click.Context, config_path: str | None) -> None:
+    """fscout – AI-driven university faculty directory scraper."""
+    ctx.ensure_object(dict)
+    ctx.obj["config_path"] = config_path
 
 
 @cli.command()
-@click.option("--config-path", default="config.yaml", help="Path to config file.")
-@click.option("--force", is_flag=True, default=False,
-              help="Always re-scrape even if page content is unchanged.")
-@click.option("--verbose", "-v", is_flag=True, default=False, help="Show info-level logs.")
-@click.option("--debug", is_flag=True, default=False, help="Show debug-level logs (implies -v).")
-@click.option("--json", "json_out", is_flag=True, default=False, help="Emit machine-readable JSON to stdout.")
-def run(config_path: str, force: bool, verbose: bool, debug: bool, json_out: bool) -> None:
-    """Run all pending scrape targets from the input Excel.
-
-    By default, pages whose HTML is unchanged from the previous run are skipped.
-    Use --force to always re-scrape regardless of cache.
-    """
-    configure_logging(verbose=verbose, debug=debug)
+@_config_option
+@click.option("--force", is_flag=True, default=False, help="Overwrite existing config, schema, and template Excel.")
+@_json_option
+@click.pass_context
+def init(ctx: click.Context, config_path: str | None, force: bool, json_out: bool) -> None:
+    """Initialize starter config.yaml, schema.json, universities.xlsx, and data/."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.init_workspace(force=force), json_out=json_out)
     if json_out:
-        from .agent_api import run as api_run
-
-        result = _run_async(api_run(config_path, force=force))
-        _emit_json(result)
+        _emit_json({"success": True, "data": data})
         return
 
-    async def _do_run() -> None:
-        cfg = load_config(config_path)
-        cache = CacheManager(cfg.files.cache_dir)
-        schema = load_schema(cfg.files.schema_file)
-        try:
-            from .pipeline import run_pipeline
+    console = _stdout_console()
+    for path in data.get("created", []):
+        console.print(f"[green]Created[/] {path}")
+    for path in data.get("skipped", []):
+        console.print(f"[yellow]Exists (kept)[/] {path}")
+    console.print(f"[green]Database ready[/] {data.get('db_path', '')}")
 
-            summary = await run_pipeline(cfg, schema, cache, force=force)
-            if summary["failed"] > 0:
-                sys.exit(1)
-        finally:
-            cache.close()
 
-    _run_async(_do_run())
+@cli.command()
+@_config_option
+@_json_option
+@click.pass_context
+def doctor(ctx: click.Context, config_path: str | None, json_out: bool) -> None:
+    """Check configuration, schema, credentials, SQLite store, and Chromium."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.doctor(), json_out=json_out)
+    healthy = bool(data.get("healthy", False))
+
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        if not healthy:
+            sys.exit(1)
+        return
+
+    console = _stdout_console()
+    table = Table(title="Faculty Scout Doctor")
+    table.add_column("Check", style="bold")
+    table.add_column("Status")
+    table.add_column("Required")
+    table.add_column("Detail")
+    for chk in data.get("checks", []):
+        ok = bool(chk.get("ok", False))
+        req = bool(chk.get("required", True))
+        badge = "[green]OK[/]" if ok else ("[red]FAIL[/]" if req else "[yellow]WARN[/]")
+        table.add_row(str(chk.get("name", "")), badge, "yes" if req else "no", str(chk.get("detail", "")))
+    console.print(table)
+    if not healthy:
+        sys.exit(1)
+
+
+@cli.group()
+def targets() -> None:
+    """Manage scrape targets in SQLite and universities.xlsx."""
+
+
+@targets.command("list")
+@click.option(
+    "--status",
+    default=None,
+    help="Filter by target status (pending, url_found, completed, skipped, failed).",
+)
+@click.option("--university", default=None, help="Filter by exact university name.")
+@_config_option
+@_json_option
+@click.pass_context
+def targets_list(
+    ctx: click.Context,
+    status: str | None,
+    university: str | None,
+    config_path: str | None,
+    json_out: bool,
+) -> None:
+    """List configured scrape targets."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.list_targets(status=status, university=university), json_out=json_out)
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+
+    console = _stdout_console()
+    table = Table(title=f"Targets ({data.get('total', 0)})")
+    table.add_column("University")
+    table.add_column("Department")
+    table.add_column("Status")
+    table.add_column("URL")
+    table.add_column("Detail")
+    for t in data.get("targets", []):
+        url = t.get("link") or t.get("discovered_url") or ""
+        table.add_row(
+            str(t.get("university", "")),
+            str(t.get("department", "") or "(university-only)"),
+            str(t.get("status", "")),
+            str(url),
+            str(t.get("status_detail", "")),
+        )
+    console.print(table)
+
+
+@targets.command("add")
+@click.argument("university")
+@click.argument("department_arg", metavar="[DEPARTMENT]", required=False, default="")
+@click.option("-d", "--department", "department_opt", default=None, help="Department name.")
+@click.option("--link", default="", help="Direct faculty listing URL.")
+@click.option("--no-sync", is_flag=True, default=False, help="Do not sync universities.xlsx after adding.")
+@_config_option
+@_json_option
+@click.pass_context
+def targets_add(
+    ctx: click.Context,
+    university: str,
+    department_arg: str,
+    department_opt: str | None,
+    link: str,
+    no_sync: bool,
+    config_path: str | None,
+    json_out: bool,
+) -> None:
+    """Add or update a university or department target."""
+    dept = _resolve_department_arg(department_arg, department_opt)
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(
+        lambda: service.add_target(university, dept, link=link, sync_excel=not no_sync),
+        json_out=json_out,
+    )
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    label = f"{data['university']} / {data['department']}" if data.get("department") else data["university"]
+    _stdout_console().print(f"[green]Saved target[/] {label} (status={data.get('status')})")
+
+
+@targets.command("remove")
+@click.argument("university")
+@click.argument("department_arg", metavar="[DEPARTMENT]", required=False, default="")
+@click.option("-d", "--department", "department_opt", default=None, help="Department name.")
+@_config_option
+@_json_option
+@click.pass_context
+def targets_remove(
+    ctx: click.Context,
+    university: str,
+    department_arg: str,
+    department_opt: str | None,
+    config_path: str | None,
+    json_out: bool,
+) -> None:
+    """Remove a target by university and optional department."""
+    dept = _resolve_department_arg(department_arg, department_opt)
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.remove_target(university, dept), json_out=json_out)
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    label = f"{university} / {dept}" if dept else university
+    _stdout_console().print(f"[green]Removed target[/] {label}")
+
+
+@targets.command("import")
+@click.argument("path", required=False, default=None)
+@_config_option
+@_json_option
+@click.pass_context
+def targets_import(ctx: click.Context, path: str | None, config_path: str | None, json_out: bool) -> None:
+    """Import targets from universities.xlsx (or PATH) into SQLite."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.import_targets_excel(path), json_out=json_out)
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    _stdout_console().print(
+        f"[green]Imported[/] {data.get('rows_read', 0)} row(s) from {data.get('path')} "
+        f"(+{data.get('inserted', 0)} inserted, ~{data.get('updated', 0)} updated, {data.get('reset', 0)} reset)"
+    )
+
+
+@targets.command("export")
+@click.argument("path", required=False, default=None)
+@_config_option
+@_json_option
+@click.pass_context
+def targets_export(ctx: click.Context, path: str | None, config_path: str | None, json_out: bool) -> None:
+    """Export SQLite targets back to universities.xlsx (or PATH)."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.export_targets_excel(path), json_out=json_out)
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    _stdout_console().print(f"[green]Exported[/] {data.get('count', 0)} target(s) to {data.get('path')}")
+
+
+@targets.command("reset")
+@click.option("-y", "--yes", is_flag=True, default=False, help="Skip confirmation prompt.")
+@click.option("--no-sync", is_flag=True, default=False, help="Do not sync universities.xlsx after resetting.")
+@_config_option
+@_json_option
+@click.pass_context
+def targets_reset(
+    ctx: click.Context,
+    yes: bool,
+    no_sync: bool,
+    config_path: str | None,
+    json_out: bool,
+) -> None:
+    """Reset all target statuses back to pending."""
+    if not yes and not json_out:
+        click.confirm("Reset all target statuses to pending?", abort=True)
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.reset_targets(sync_excel=not no_sync), json_out=json_out)
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    _stdout_console().print(f"[yellow]Reset[/] {data.get('reset', 0)} target(s) to pending.")
+
+
+@cli.command()
+@_config_option
+@click.option("--force", is_flag=True, default=False, help="Ignore page snapshot cache and re-scrape.")
+@click.option("--retry-failed", is_flag=True, default=False, help="Include previously failed targets.")
+@click.option("--no-sync", is_flag=True, default=False, help="Skip syncing universities.xlsx before/after run.")
+@click.option("-v", "--verbose", is_flag=True, default=False, help="Show info-level logs on stderr.")
+@click.option("--debug", is_flag=True, default=False, help="Write debug and LLM trace logs under data/logs/.")
+@_json_option
+@click.pass_context
+def run(
+    ctx: click.Context,
+    config_path: str | None,
+    force: bool,
+    retry_failed: bool,
+    no_sync: bool,
+    verbose: bool,
+    debug: bool,
+    json_out: bool,
+) -> None:
+    """Run all runnable targets through discovery, extraction, and export."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, verbose=verbose, debug=debug, json_out=json_out)
+    service = FScoutService(cfg_path)
+    summary = _run_with_progress(
+        lambda cb: service.run_foreground(
+            force=force,
+            clear_status=False,
+            retry_failed=retry_failed,
+            sync_excel=not no_sync,
+            on_progress=cb,
+        ),
+        json_out=json_out,
+        initial_label="Running scrape pipeline...",
+    )
+    if json_out:
+        _emit_json({"success": True, "data": summary})
+    else:
+        _print_run_summary(summary)
+    if int(summary.get("failed", 0)) > 0:
+        sys.exit(1)
 
 
 @cli.command("clear-and-run")
-@click.option("--config-path", default="config.yaml", help="Path to config file.")
-@click.option("--force", is_flag=True, default=False,
-              help="Always re-scrape even if page content is unchanged.")
-@click.option("--verbose", "-v", is_flag=True, default=False, help="Show info-level logs.")
-@click.option("--debug", is_flag=True, default=False, help="Show debug-level logs (implies -v).")
-@click.option("--json", "json_out", is_flag=True, default=False, help="Emit machine-readable JSON to stdout.")
-def clear_and_run(config_path: str, force: bool, verbose: bool, debug: bool, json_out: bool) -> None:
-    """Clear all statuses in the input Excel, then run all targets."""
-    configure_logging(verbose=verbose, debug=debug)
+@_config_option
+@click.option("--force", is_flag=True, default=False, help="Ignore page snapshot cache and re-scrape.")
+@click.option("-y", "--yes", is_flag=True, default=False, help="Skip confirmation prompt.")
+@click.option("--no-sync", is_flag=True, default=False, help="Skip syncing universities.xlsx before/after run.")
+@click.option("-v", "--verbose", is_flag=True, default=False, help="Show info-level logs on stderr.")
+@click.option("--debug", is_flag=True, default=False, help="Write debug and LLM trace logs under data/logs/.")
+@_json_option
+@click.pass_context
+def clear_and_run(
+    ctx: click.Context,
+    config_path: str | None,
+    force: bool,
+    yes: bool,
+    no_sync: bool,
+    verbose: bool,
+    debug: bool,
+    json_out: bool,
+) -> None:
+    """Reset all target statuses to pending and run the full pipeline."""
+    if not yes and not json_out:
+        click.confirm("Reset all target statuses to pending and re-run?", abort=True)
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, verbose=verbose, debug=debug, json_out=json_out)
+    service = FScoutService(cfg_path)
+    summary = _run_with_progress(
+        lambda cb: service.run_foreground(
+            force=force,
+            clear_status=True,
+            sync_excel=not no_sync,
+            on_progress=cb,
+        ),
+        json_out=json_out,
+        initial_label="Clearing statuses and running pipeline...",
+    )
     if json_out:
-        from .agent_api import clear_and_run as api_clear_and_run
-
-        result = _run_async(api_clear_and_run(config_path, force=force))
-        _emit_json(result)
-        return
-
-    async def _do_run() -> None:
-        cfg = load_config(config_path)
-        cache = CacheManager(cfg.files.cache_dir)
-        schema = load_schema(cfg.files.schema_file)
-        try:
-            from .pipeline import clear_all_status, run_pipeline
-
-            cleared = clear_all_status(cfg.files.input_excel)
-            console.print(f"[yellow]Cleared status for {cleared} target rows.[/]")
-            summary = await run_pipeline(cfg, schema, cache, force=force)
-            if summary["failed"] > 0:
-                sys.exit(1)
-        finally:
-            cache.close()
-
-    _run_async(_do_run())
-
-
-@cli.command()
-@click.option("--config-path", default="config.yaml", help="Path to config file.")
-@click.option("--format", "fmt", type=click.Choice(["excel", "json"]), default="excel", help="Output format.")
-@click.option("--output", "output_path", default=None, help="Output file path (overrides config).")
-@click.option("--json", "json_out", is_flag=True, default=False, help="Emit machine-readable JSON result to stdout.")
-def export(config_path: str, fmt: str, output_path: str | None, json_out: bool) -> None:
-    """Regenerate output (Excel or JSON) from database."""
-    from .agent_api import export as api_export
-
-    result = _run_async(api_export(config_path, fmt=fmt, output_path=output_path))
-    if json_out:
-        _emit_json(result)
-        return
-    if result.get("success"):
-        d = result["data"]
-        console.print(f"[green]{d['path']}[/] written ({d['count']} records).")
+        _emit_json({"success": True, "data": summary})
     else:
-        console.print(f"[red]Export failed:[/] {result['error']['message']}")
+        _print_run_summary(summary)
+    if int(summary.get("failed", 0)) > 0:
         sys.exit(1)
 
 
 @cli.command()
-@click.option("--config-path", default="config.yaml", help="Path to config file.")
-@click.option("--verbose", "-v", is_flag=True, default=False, help="Show info-level logs.")
-@click.option("--debug", is_flag=True, default=False, help="Show debug-level logs (implies -v).")
-@click.option("--json", "json_out", is_flag=True, default=False, help="Emit machine-readable JSON to stdout.")
-def discover(config_path: str, verbose: bool, debug: bool, json_out: bool) -> None:
-    """Run department discovery for university-only entries in the input Excel."""
-    configure_logging(verbose=verbose, debug=debug)
-    cfg = load_config(config_path)
-
-    async def _run() -> dict:
-        from .llm_factory import get_llm
-        from .pipeline import _append_departments_to_excel, _set_excel_status, read_targets
-        from .scraper_graph import _discover_departments_impl
-
-        targets = read_targets(cfg.files.input_excel)
-        uni_targets = [t for t in targets if t["department"] is None
-                       and not (t["status"] and str(t["status"]).strip().lower()
-                                not in ("", "none", "null", "nan", "skipped"))]
-
-        if not uni_targets:
-            console.print("[yellow]No university-only entries to discover.[/]")
-            return {"universities": []}
-
-        llm = get_llm(cfg.llm)
-        collected: list[dict] = []
-
-        for t in uni_targets:
-            uni = t["university"]
-            console.print(f"\n[cyan]Discovering departments for {uni}...[/]")
-            link = t.get("link") or ""
-            state = {
-                "university": uni,
-                "page_url": link if link.startswith("http") else "",
-            }
-            result = await _discover_departments_impl(state, cfg, llm, None)
-            departments = result.get("discovered_departments", [])
-            collected.append({"university": uni, "departments": departments})
-
-            if departments:
-                console.print(f"  [green]Found {len(departments)} departments:[/]")
-                for d in departments:
-                    console.print(f"    - {d}")
-                _set_excel_status(cfg.files.input_excel, uni, None, "completed")
-                _append_departments_to_excel(cfg.files.input_excel, uni, departments)
-            else:
-                console.print("  [yellow]No departments found[/]")
-
-        return {"universities": collected}
-
-    data = _run_async(_run())
+@click.argument("university", required=False, default=None)
+@click.option("--link", default="", help="Optional university department directory URL.")
+@click.option("--retry-failed", is_flag=True, default=False, help="Retry failed university-only targets.")
+@click.option("--no-sync", is_flag=True, default=False, help="Skip syncing universities.xlsx.")
+@_config_option
+@click.option("-v", "--verbose", is_flag=True, default=False, help="Show info-level logs on stderr.")
+@click.option("--debug", is_flag=True, default=False, help="Write debug and LLM trace logs under data/logs/.")
+@_json_option
+@click.pass_context
+def discover(
+    ctx: click.Context,
+    university: str | None,
+    link: str,
+    retry_failed: bool,
+    no_sync: bool,
+    config_path: str | None,
+    verbose: bool,
+    debug: bool,
+    json_out: bool,
+) -> None:
+    """Discover departments for one university or all pending university-only targets."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, verbose=verbose, debug=debug, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _run_with_progress(
+        lambda cb: service.discover_departments(
+            university,
+            link=link,
+            retry_failed=retry_failed,
+            sync_excel=not no_sync,
+            on_progress=cb,
+        ),
+        json_out=json_out,
+        initial_label="Discovering departments...",
+    )
     if json_out:
         _emit_json({"success": True, "data": data})
+    else:
+        console = _stdout_console()
+        if "results" in data:
+            for item in data.get("results", []):
+                if item.get("error"):
+                    console.print(f"[red]{item['university']}[/]: {item['error']}")
+                else:
+                    console.print(f"[green]{item['university']}[/]: {item.get('count', 0)} department(s)")
+        else:
+            console.print(f"[green]{data.get('university')}[/]: {data.get('count', 0)} department(s)")
+            for dept in data.get("departments", []):
+                console.print(f"  - {dept}")
+    if int(data.get("failed", 0)) > 0:
+        sys.exit(1)
+
+
+@cli.command("url-only")
+@_config_option
+@click.option("--retry-failed", is_flag=True, default=False, help="Include failed department targets.")
+@click.option("--no-sync", is_flag=True, default=False, help="Skip syncing universities.xlsx.")
+@click.option("-v", "--verbose", is_flag=True, default=False, help="Show info-level logs on stderr.")
+@click.option("--debug", is_flag=True, default=False, help="Write debug and LLM trace logs under data/logs/.")
+@_json_option
+@click.pass_context
+def url_only(
+    ctx: click.Context,
+    config_path: str | None,
+    retry_failed: bool,
+    no_sync: bool,
+    verbose: bool,
+    debug: bool,
+    json_out: bool,
+) -> None:
+    """Discover faculty listing URLs without extracting records."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, verbose=verbose, debug=debug, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _run_with_progress(
+        lambda cb: service.discover_urls(
+            retry_failed=retry_failed,
+            sync_excel=not no_sync,
+            on_progress=cb,
+        ),
+        json_out=json_out,
+        initial_label="Discovering listing URLs...",
+    )
+    if json_out:
+        _emit_json({"success": True, "data": data})
+    else:
+        console = _stdout_console()
+        for item in data.get("results", []):
+            label = f"{item.get('university')} / {item.get('department')}"
+            if item.get("url"):
+                console.print(f"[green]{label}[/]: {item['url']}")
+            else:
+                console.print(f"[red]{label}[/]: {item.get('error') or 'no URL found'}")
+        console.print(
+            f"URL discovery: {data.get('successful', 0)} ok, {data.get('failed', 0)} failed "
+            f"(total {data.get('total', 0)})"
+        )
+    if int(data.get("failed", 0)) > 0:
+        sys.exit(1)
 
 
 @cli.command()
-@click.option("--config-path", default="config.yaml", help="Path to config file.")
-@click.option("--verbose", "-v", is_flag=True, default=False, help="Show info-level logs.")
-@click.option("--debug", is_flag=True, default=False, help="Show debug-level logs (implies -v).")
-@click.option("--json", "json_out", is_flag=True, default=False, help="Emit machine-readable JSON to stdout.")
-def url_only(config_path: str, verbose: bool, debug: bool, json_out: bool) -> None:
-    """Discover listing page URLs for department entries missing a link in the input Excel."""
-    configure_logging(verbose=verbose, debug=debug)
-    cfg = load_config(config_path)
-
-    async def _run() -> dict:
-        from .llm_factory import get_llm
-        from .pipeline import _set_excel_status, read_targets
-        from .scraper_graph import _discover_url_impl
-
-        all_targets = read_targets(cfg.files.input_excel)
-        to_process = []
-        for t in all_targets:
-            dept = t["department"]
-            if not dept:
-                continue
-            link = t.get("link") or ""
-            if link.startswith("http"):
-                continue
-            s = t.get("status")
-            if s and str(s).strip().lower() not in ("", "none", "null", "nan", "skipped"):
-                continue
-            to_process.append(t)
-
-        if not to_process:
-            console.print("[yellow]No department entries missing a link to process.[/]")
-            return {"results": []}
-
-        console.print(f"  Found {len(to_process)} department entries to discover URLs for.")
-        llm = get_llm(cfg.llm)
-        collected: list[dict] = []
-
-        for t in to_process:
-            uni = t["university"]
-            dept = t["department"]
-            console.print(f"\n[cyan]Discovering URL for {uni} / {dept}...[/]")
-            state = {"university": uni, "department": dept, "listing_url": ""}
-            result = await _discover_url_impl(state, cfg, llm, None)
-            url = result.get("listing_url")
-            error = result.get("error")
-
-            if url and str(url).startswith("http"):
-                console.print(f"  [green]Found: {url}[/]")
-                collected.append({"university": uni, "department": dept, "url": url})
-                _set_excel_status(cfg.files.input_excel, uni, dept, "url-found", link=url)
-            else:
-                console.print(f"  [yellow]No URL found[/] {('— ' + error) if error else ''}")
-                collected.append({"university": uni, "department": dept, "url": None, "error": error})
-
-        return {"results": collected}
-
-    data = _run_async(_run())
+@_config_option
+@_json_option
+@click.pass_context
+def status(ctx: click.Context, config_path: str | None, json_out: bool) -> None:
+    """Show target status counts, active job, failed targets, and recent runs."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.get_status(), json_out=json_out)
     if json_out:
         _emit_json({"success": True, "data": data})
+        return
+
+    console = _stdout_console()
+    stats = data.get("stats", {})
+    console.print(
+        f"Targets (total={stats.get('total', 0)}): "
+        f"pending={stats.get('pending', 0)}, "
+        f"url_found={stats.get('url_found', 0)}, "
+        f"running={stats.get('running', 0)}, "
+        f"completed={stats.get('completed', 0)}, "
+        f"skipped={stats.get('skipped', 0)}, "
+        f"failed={stats.get('failed', 0)}"
+    )
+    active = data.get("active_run")
+    if active:
+        console.print(
+            f"[cyan]Active run:[/] {active.get('id')} ({active.get('status')}) "
+            f"{active.get('done', 0)}/{active.get('total', 0)} — {active.get('message', '')}"
+        )
+    failed_details = data.get("failed_details", [])
+    if failed_details:
+        ftable = Table(title="Failed Targets")
+        ftable.add_column("University")
+        ftable.add_column("Department")
+        ftable.add_column("Error")
+        for f in failed_details:
+            ftable.add_row(str(f.get("university", "")), str(f.get("department", "")), str(f.get("error", "")))
+        console.print(ftable)
 
 
 @cli.command()
-@click.option("--config-path", default="config.yaml", help="Path to config file.")
-def chat(config_path: str) -> None:
-    """Interactive chat agent for configuration & queries."""
-    cfg = load_config(config_path)
+@click.option("--university", default=None, help="Filter by university.")
+@click.option("--department", default=None, help="Filter by department.")
+@click.option("--include-removed", is_flag=True, default=False, help="Include records marked removed.")
+@click.option("--limit", type=int, default=100, show_default=True, help="Maximum records to display.")
+@click.option("--offset", type=int, default=0, show_default=True, help="Result offset.")
+@_config_option
+@_json_option
+@click.pass_context
+def results(
+    ctx: click.Context,
+    university: str | None,
+    department: str | None,
+    include_removed: bool,
+    limit: int,
+    offset: int,
+    config_path: str | None,
+    json_out: bool,
+) -> None:
+    """Query extracted faculty records."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(
+        lambda: service.get_results(
+            university=university,
+            department=department,
+            include_removed=include_removed,
+            limit=limit,
+            offset=offset,
+        ),
+        json_out=json_out,
+    )
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
 
-    async def _run() -> None:
-        schema = load_schema(cfg.files.schema_file)
-        from .chat import run_chat
+    console = _stdout_console()
+    records = data.get("records", [])
+    if not records:
+        console.print(f"No records found (total={data.get('total', 0)}).")
+        return
+    cols = list(records[0].keys())
+    table = Table(title=f"Faculty Records (showing {len(records)} of {data.get('total', 0)})")
+    for col in cols:
+        table.add_column(str(col))
+    for row in records:
+        table.add_row(*(str(row.get(c, "")) for c in cols))
+    console.print(table)
 
-        await run_chat(cfg, schema)
 
-    _run_async(_run())
+@cli.command()
+@click.option("--run-id", default=None, help="Filter change events by run ID.")
+@click.option("--university", default=None, help="Filter change events by university.")
+@click.option("--limit", type=int, default=200, show_default=True, help="Maximum events to return.")
+@_config_option
+@_json_option
+@click.pass_context
+def changes(
+    ctx: click.Context,
+    run_id: str | None,
+    university: str | None,
+    limit: int,
+    config_path: str | None,
+    json_out: bool,
+) -> None:
+    """Inspect faculty change audit events (added, updated, removed, reappeared)."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(
+        lambda: service.get_changes(run_id=run_id, university=university, limit=limit),
+        json_out=json_out,
+    )
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+
+    console = _stdout_console()
+    table = Table(title=f"Changes ({data.get('total', 0)})")
+    table.add_column("Changed At")
+    table.add_column("Run ID")
+    table.add_column("Type")
+    table.add_column("University")
+    table.add_column("Department")
+    table.add_column("Name")
+    for ev in data.get("changes", []):
+        table.add_row(
+            str(ev.get("changed_at", "")),
+            str(ev.get("run_id", "")),
+            str(ev.get("change_type", "")),
+            str(ev.get("university", "")),
+            str(ev.get("department", "")),
+            str(ev.get("display_name", "")),
+        )
+    console.print(table)
+
+
+@cli.command()
+@click.option(
+    "--format",
+    "-f",
+    "fmt",
+    type=click.Choice(["excel", "json", "csv"], case_sensitive=False),
+    default="excel",
+    show_default=True,
+    help="Export format.",
+)
+@click.option("--output", "-o", "output_path", default=None, help="Output file path.")
+@click.option("--include-changes", is_flag=True, default=False, help="Include Changes worksheet in Excel export.")
+@click.option("--university", default=None, help="Filter exported records by university.")
+@click.option("--department", default=None, help="Filter exported records by department.")
+@_config_option
+@_json_option
+@click.pass_context
+def export(
+    ctx: click.Context,
+    fmt: str,
+    output_path: str | None,
+    include_changes: bool,
+    university: str | None,
+    department: str | None,
+    config_path: str | None,
+    json_out: bool,
+) -> None:
+    """Export active faculty records to Excel, JSON, or CSV."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(
+        lambda: service.export_results(
+            fmt=fmt.lower(),
+            output_path=output_path,
+            include_changes=include_changes,
+            university=university,
+            department=department,
+        ),
+        json_out=json_out,
+    )
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    _stdout_console().print(f"[green]{data['path']}[/] written ({data['count']} records).")
+
+
+@cli.group()
+def cache() -> None:
+    """Inspect or clear SQLite page snapshots."""
+
+
+@cache.command("stats")
+@_config_option
+@_json_option
+@click.pass_context
+def cache_stats(ctx: click.Context, config_path: str | None, json_out: bool) -> None:
+    """Show cached snapshot count and compressed size."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.cache_stats(), json_out=json_out)
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    _stdout_console().print(
+        f"Snapshots: {data.get('snapshots', 0)} ({data.get('compressed_bytes', 0)} compressed bytes)"
+    )
+
+
+@cache.command("clear")
+@_config_option
+@_json_option
+@click.pass_context
+def cache_clear(ctx: click.Context, config_path: str | None, json_out: bool) -> None:
+    """Delete all cached page snapshots."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.clear_cache(), json_out=json_out)
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    _stdout_console().print(f"[yellow]Cleared[/] {data.get('cleared', 0)} cached snapshot(s).")
 
 
 @cli.group()
 def config() -> None:
-    """Configuration commands."""
+    """Validate and inspect configuration."""
 
 
 @config.command("validate")
-@click.option("--path", default="config.yaml", help="Path to config file.")
-def config_validate(path: str) -> None:
-    """Validate config.yaml."""
-    try:
-        cfg = load_config(path)
-        console.print(f"[green]Config valid.[/] version={cfg.version} provider={cfg.llm.provider}")
-    except Exception as e:
-        console.print(f"[red]Config invalid:[/] {e}")
-        sys.exit(1)
+@_config_option
+@click.option("--path", "legacy_path", default=None, hidden=True, help="Deprecated alias for --config.")
+@_json_option
+@click.pass_context
+def config_validate(
+    ctx: click.Context,
+    config_path: str | None,
+    legacy_path: str | None,
+    json_out: bool,
+) -> None:
+    """Validate config.yaml and schema.json."""
+    cfg_path = legacy_path or _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.validate_config(), json_out=json_out)
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    _stdout_console().print(
+        f"[green]Config valid.[/] version={data.get('version')} "
+        f"provider={data.get('llm_provider')} model={data.get('llm_model')} "
+        f"columns={data.get('schema_columns')}"
+    )
 
 
 @config.command("show")
-@click.option("--path", default="config.yaml", help="Path to config file.")
-def config_show(path: str) -> None:
-    """Show current config (with secrets masked)."""
-    cfg = load_config(path)
-    console.print_json(json.dumps(mask_secrets(cfg)))
+@_config_option
+@click.option("--path", "legacy_path", default=None, hidden=True, help="Deprecated alias for --config.")
+@_json_option
+@click.pass_context
+def config_show(
+    ctx: click.Context,
+    config_path: str | None,
+    legacy_path: str | None,
+    json_out: bool,
+) -> None:
+    """Show resolved config with secrets masked."""
+    cfg_path = legacy_path or _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    data = _execute(lambda: service.show_config(), json_out=json_out)
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    _stdout_console().print_json(json.dumps(data))
 
 
 if __name__ == "__main__":
