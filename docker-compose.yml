@@ -6,8 +6,11 @@
 #   FSC_MODE=mcp       -> MCP SSE server on :8000 (/sse)
 #   FSC_MODE=mcp-http  -> MCP Streamable HTTP server on :8000 (/mcp)
 #
-# Quick start:
+# Quick start (pulls prebuilt GHCR image, zero local build):
 #   mkdir -p data
+#   docker compose up -d
+#
+# Build locally from source instead:
 #   docker compose up -d --build
 #
 # Custom workspace files (optional):
@@ -16,6 +19,7 @@
 
 services:
   faculty-scout:
+    image: ghcr.io/raydenhui/faculty-scout:${FSCOUT_IMAGE_TAG:-latest}
     build: .
     container_name: faculty-scout
     init: true

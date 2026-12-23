@@ -20,72 +20,129 @@ into a durable SQLite state store and exports clean Excel, JSON, and CSV tables.
 - **One service across CLI, REST, and MCP**: workspace-pinned `FScoutService` with optional Bearer
   authentication (`FSCOUT_API_TOKEN`), SSRF protections, and `409 Conflict` overlap guards.
 
-## Quickstart
+---
 
-### 1. Install
+## Install (Pick Your Path)
 
-```sh
-git clone https://github.com/raydenhui/faculty-scout.git
-cd faculty-scout
+### Path A — Install with an AI Agent (Fastest)
 
-uv venv .venv --python 3.12
-uv pip install --python .venv/bin/python -e ".[api,mcp]"
-.venv/bin/python -m playwright install chromium
+Paste this prompt into Claude Code, Cursor, Antigravity, Codex, or Windsurf (see
+[docs/install-with-ai.md](docs/install-with-ai.md) for the full agent playbook and MCP client
+snippets):
+
+```text
+Install and configure Faculty Scout (https://github.com/raydenhui/faculty-scout) on my machine
+following docs/install-with-ai.md in that repo. Ask whether I want CLI, REST API/Docker, or MCP,
+and which LLM provider I use, then install it, configure my workspace, guide me to set my API key
+safely in .env, and verify everything passes with `fscout doctor`.
 ```
 
-Optional LLM provider extras:
+### Path B — One-Command CLI Install (macOS, Linux, Windows)
+
+No `git clone` or manual `.venv` needed. Installs `fscout`, `fscout-api`, and `fscout-mcp` directly
+onto your `PATH` and downloads Playwright Chromium automatically:
+
+**macOS / Linux:**
 
 ```sh
-uv pip install --python .venv/bin/python -e ".[anthropic,google]"
+curl -LsSf https://raw.githubusercontent.com/raydenhui/faculty-scout/main/scripts/install.sh | sh
 ```
 
-### 2. Initialize workspace and verify environment
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/raydenhui/faculty-scout/main/scripts/install.ps1 | iex
+```
+
+**Or directly with `uv` (all OSes):**
 
 ```sh
-.venv/bin/fscout init
+# Standard (CLI + REST API + MCP + OpenAI/DeepSeek/OpenRouter)
+uv tool install --upgrade --python 3.12 "faculty-scout[api,mcp] @ git+https://github.com/raydenhui/faculty-scout.git"
+fscout install-browser
+
+# Or include Anthropic & Google Gemini SDKs too
+uv tool install --upgrade --python 3.12 "faculty-scout[all] @ git+https://github.com/raydenhui/faculty-scout.git"
 ```
 
-`fscout init` creates starter `config.yaml`, `schema.json` (from `schema.json.example`),
-`universities.xlsx`, and `data/`. Copy `.env.example` to `.env` and add your API key:
+Then run the guided setup wizard in any workspace directory:
 
 ```sh
-cp .env.example .env
-# Edit .env and set OPENAI_API_KEY (or OPENAI_BASE_URL + LLM_MODEL for DeepSeek / gateway)
+mkdir -p ~/faculty-workspace && cd ~/faculty-workspace
+fscout setup
 ```
 
-Verify configuration, schema, database permissions, and Playwright Chromium:
+`fscout setup` lets you pick your LLM provider (`openai`, `deepseek`, `openrouter`, `anthropic`,
+`google`, or `openai_compatible`), saves your API key to `.env` (`0600`), creates `config.yaml`,
+`schema.json`, `universities.xlsx`, and `data/fscout.db`, optionally installs Chromium, and runs
+`fscout doctor`.
+
+> Prefer non-interactive setup? Run `fscout init --provider openai`, set `OPENAI_API_KEY` in `.env`,
+> and run `fscout doctor`.
+
+### Path C — Docker / n8n (Zero Python Setup)
+
+Pull the prebuilt container image from GitHub Container Registry—no Python, Playwright, or git
+clone required. Create a `compose.yaml` and `.env` in an empty folder:
+
+```yaml
+services:
+  faculty-scout:
+    image: ghcr.io/raydenhui/faculty-scout:latest
+    container_name: faculty-scout
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      FSC_MODE: ${FSC_MODE:-api}         # api (default), mcp (/sse), or mcp-http (/mcp)
+      FSCOUT_CONFIG: ${FSCOUT_CONFIG:-/app/config.yaml}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+```
 
 ```sh
-.venv/bin/fscout doctor
+mkdir -p data
+# Add OPENAI_API_KEY=... (and optional FSCOUT_API_TOKEN=...) to .env
+docker compose up -d
+curl -fsS http://127.0.0.1:8000/health
 ```
 
-### 3. Add targets and run
+See [Docker Deployment](#docker-deployment) below for MCP container modes and custom workspace
+overrides.
+
+---
+
+## Quick Usage
 
 Add targets via CLI or edit `universities.xlsx`:
 
 ```sh
 # Queue a department with a known directory URL
-.venv/bin/fscout targets add "MIT" --department "Computer Science" --link "https://www.eecs.mit.edu/role/faculty/"
+fscout targets add "MIT" --department "Computer Science" --link "https://www.eecs.mit.edu/role/faculty/"
 
 # Or queue a university-only row for automatic department discovery
-.venv/bin/fscout targets add "University of Hong Kong"
+fscout targets add "University of Hong Kong"
 
 # Inspect queued targets
-.venv/bin/fscout targets list
+fscout targets list
 
 # Run pending targets (skips unchanged pages using content hash + schema fingerprint)
-.venv/bin/fscout run
+fscout run
 ```
 
 Common run commands:
 
 ```sh
-.venv/bin/fscout discover                  # discover departments for university-only targets
-.venv/bin/fscout url-only                  # resolve listing URLs without scraping yet
-.venv/bin/fscout run --force               # ignore skip-unchanged cache
-.venv/bin/fscout clear-and-run             # reset all targets to pending and re-scrape
-.venv/bin/fscout run --debug               # write full debug_*.log + llm_*.log to data/logs/
-.venv/bin/fscout run --json                # machine-readable JSON envelope on stdout
+fscout discover                  # discover departments for university-only targets
+fscout url-only                  # resolve listing URLs without scraping yet
+fscout run --force               # ignore skip-unchanged cache
+fscout clear-and-run             # reset all targets to pending and re-scrape
+fscout run --debug               # write full debug_*.log + llm_*.log to data/logs/
+fscout run --json                # machine-readable JSON envelope on stdout
 ```
 
 Every CLI command supports `--json` for scripts and AI agents (`stdout` stays pure JSON; all logs
@@ -161,16 +218,16 @@ incoming records against stored `faculty_records` and record `added`, `updated`,
 
 ```sh
 # Run a fresh monthly sweep (resets statuses and re-checks every target)
-.venv/bin/fscout clear-and-run
+fscout clear-and-run
 
 # Inspect recent hiring, updates, and departures
-.venv/bin/fscout changes
-.venv/bin/fscout changes --university "MIT" --json
+fscout changes
+fscout changes --university "MIT" --json
 
 # Export results (with optional Changes worksheet in Excel)
-.venv/bin/fscout export --format excel --include-changes
-.venv/bin/fscout export --format json --output data/faculty.json
-.venv/bin/fscout export --format csv --output data/faculty.csv
+fscout export --format excel --include-changes
+fscout export --format json --output data/faculty.json
+fscout export --format csv --output data/faculty.csv
 ```
 
 ## Configuration (`config.yaml`)
@@ -187,8 +244,8 @@ from environment variables and `.env`:
 Check configuration safely at any time:
 
 ```sh
-.venv/bin/fscout config validate
-.venv/bin/fscout config show          # masks API keys and URL credentials
+fscout config validate
+fscout config show          # masks API keys and URL credentials
 ```
 
 ## REST API and n8n Async Polling
@@ -198,7 +255,7 @@ containers):
 
 ```sh
 export FSCOUT_API_TOKEN="change-me"   # optional; enforces Authorization: Bearer <token>
-.venv/bin/fscout-api --host 127.0.0.1 --port 8000
+fscout-api --host 127.0.0.1 --port 8000
 ```
 
 Interactive OpenAPI docs live at `http://127.0.0.1:8000/docs`.
@@ -242,14 +299,16 @@ arbitrary `config_path` or write exports outside `config.data_dir`.
 `fscout-mcp` exposes the service layer over three transports:
 
 ```sh
-.venv/bin/fscout-mcp --transport stdio                          # default for local MCP clients
-.venv/bin/fscout-mcp --transport sse --host 127.0.0.1 --port 8000
-.venv/bin/fscout-mcp --transport http --host 127.0.0.1 --port 8000
+fscout-mcp --transport stdio                          # default for local MCP clients
+fscout-mcp --transport sse --host 127.0.0.1 --port 8000
+fscout-mcp --transport http --host 127.0.0.1 --port 8000
 ```
 
 - `stdio` routes all logs to `stderr` so `stdout` carries pure JSON-RPC.
 - `sse` serves `/sse` and `http` serves `/mcp` (Streamable HTTP); when `FSCOUT_API_TOKEN` is set,
   both HTTP transports require `Authorization: Bearer <token>`.
+- See [docs/install-with-ai.md](docs/install-with-ai.md#step-4-optional-mcp-client-wiring) for
+  Claude Desktop / Cursor MCP configuration examples.
 
 ## Docker Deployment
 
@@ -261,20 +320,40 @@ single `./data:/app/data` directory.
 mkdir -p data
 cp .env.example .env   # add OPENAI_API_KEY and optional FSCOUT_API_TOKEN
 
-# REST API mode (default, port 8000)
-docker compose up -d --build
+# REST API mode (default, port 8000; pulls ghcr.io/raydenhui/faculty-scout:latest)
+docker compose up -d
 
 # MCP SSE mode (/sse)
-FSC_MODE=mcp docker compose up -d --build
+FSC_MODE=mcp docker compose up -d
 
 # MCP Streamable HTTP mode (/mcp)
-FSC_MODE=mcp-http docker compose up -d --build
+FSC_MODE=mcp-http docker compose up -d
+
+# Build locally from source instead of pulling GHCR
+docker compose up -d --build
 ```
 
 To override `config.yaml`, `schema.json`, or `universities.xlsx` in Docker without single-file
 bind-mount issues, place them in `./data/` and set `FSCOUT_CONFIG=/app/data/config.yaml` in `.env`.
 
-## Development and Docs
+## Development (From Source)
+
+For contributors working on Faculty Scout itself:
+
+```sh
+git clone https://github.com/raydenhui/faculty-scout.git
+cd faculty-scout
+
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python -e ".[dev,api,mcp]"
+.venv/bin/fscout install-browser
+
+# Run lint, strict type checks, and the offline test suite
+.venv/bin/ruff check src tests scripts
+.venv/bin/mypy src
+.venv/bin/pytest --cov=fscout --cov-fail-under=70
+```
 
 See [AGENTS.md](AGENTS.md), [docs/architecture.md](docs/architecture.md),
-[docs/testing.md](docs/testing.md), and [docs/release-checklist.md](docs/release-checklist.md).
+[docs/testing.md](docs/testing.md), [docs/install-with-ai.md](docs/install-with-ai.md), and
+[docs/release-checklist.md](docs/release-checklist.md).

@@ -18,7 +18,7 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TaskID, TaskProgre
 from rich.table import Table
 
 from . import __version__
-from .config import load_config
+from .config import PROVIDER_PRESETS, get_provider_preset, load_config
 from .logging_config import configure as configure_logging
 from .models import ProgressEvent
 from .service import ConflictError, FScoutService, NotFoundError, ValidationError
@@ -203,17 +203,57 @@ def cli(ctx: click.Context, config_path: str | None) -> None:
     ctx.obj["config_path"] = config_path
 
 
+def _render_doctor_table(data: dict[str, Any]) -> None:
+    console = _stdout_console()
+    table = Table(title="Faculty Scout Doctor")
+    table.add_column("Check", style="bold")
+    table.add_column("Status")
+    table.add_column("Required")
+    table.add_column("Detail")
+    for chk in data.get("checks", []):
+        ok = bool(chk.get("ok", False))
+        req = bool(chk.get("required", True))
+        badge = "[green]OK[/]" if ok else ("[red]FAIL[/]" if req else "[yellow]WARN[/]")
+        table.add_row(str(chk.get("name", "")), badge, "yes" if req else "no", str(chk.get("detail", "")))
+    console.print(table)
+
+
 @cli.command()
 @_config_option
+@click.option(
+    "--provider",
+    type=click.Choice(list(PROVIDER_PRESETS), case_sensitive=False),
+    default="openai",
+    show_default=True,
+    help="LLM provider preset for starter config.yaml.",
+)
+@click.option("--model", default=None, help="Override default model name in starter config.yaml.")
+@click.option("--base-url", default=None, help="Override default base_url in starter config.yaml.")
 @click.option("--force", is_flag=True, default=False, help="Overwrite existing config, schema, and template Excel.")
 @_json_option
 @click.pass_context
-def init(ctx: click.Context, config_path: str | None, force: bool, json_out: bool) -> None:
+def init(
+    ctx: click.Context,
+    config_path: str | None,
+    provider: str,
+    model: str | None,
+    base_url: str | None,
+    force: bool,
+    json_out: bool,
+) -> None:
     """Initialize starter config.yaml, schema.json, universities.xlsx, and data/."""
     cfg_path = _resolve_config_path(ctx, config_path)
     _configure_cli_logging(cfg_path, json_out=json_out)
     service = FScoutService(cfg_path)
-    data = _execute(lambda: service.init_workspace(force=force), json_out=json_out)
+    data = _execute(
+        lambda: service.init_workspace(
+            force=force,
+            provider=provider,
+            model=model,
+            base_url=base_url,
+        ),
+        json_out=json_out,
+    )
     if json_out:
         _emit_json({"success": True, "data": data})
         return
@@ -224,6 +264,183 @@ def init(ctx: click.Context, config_path: str | None, force: bool, json_out: boo
     for path in data.get("skipped", []):
         console.print(f"[yellow]Exists (kept)[/] {path}")
     console.print(f"[green]Database ready[/] {data.get('db_path', '')}")
+    extra = data.get("extra_required", "")
+    if extra:
+        console.print(
+            f"[cyan]Note:[/] provider '{provider}' requires optional extra '[{extra}]' "
+            f"(e.g. uv tool install 'faculty-scout[api,mcp,{extra}]')."
+        )
+
+
+@cli.command("install-browser")
+@_config_option
+@click.option(
+    "--with-deps",
+    is_flag=True,
+    default=False,
+    help="Also install OS-level browser libraries (Linux; may require root/sudo).",
+)
+@_json_option
+@click.pass_context
+def install_browser(ctx: click.Context, config_path: str | None, with_deps: bool, json_out: bool) -> None:
+    """Install Playwright Chromium for JavaScript-rendered faculty directories."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    service = FScoutService(cfg_path)
+    if not json_out:
+        _stderr_console().print("Installing Playwright Chromium...")
+    data = _execute(lambda: service.install_browser(with_deps=with_deps), json_out=json_out)
+    if json_out:
+        _emit_json({"success": True, "data": data})
+        return
+    _stdout_console().print(f"[green]Chromium ready:[/] {data.get('detail', '')}")
+
+
+@cli.command()
+@_config_option
+@click.option(
+    "--provider",
+    type=click.Choice(list(PROVIDER_PRESETS), case_sensitive=False),
+    default=None,
+    help="LLM provider preset.",
+)
+@click.option("--model", default=None, help="LLM model name.")
+@click.option("--base-url", default=None, help="Optional OpenAI-compatible base URL.")
+@click.option("--api-key", default=None, help="API key to save in .env (prefer interactive prompt or env var).")
+@click.option(
+    "--install-browser/--skip-browser",
+    "do_install_browser",
+    default=None,
+    help="Install Playwright Chromium during setup.",
+)
+@click.option("--with-deps", is_flag=True, default=False, help="Pass --with-deps when installing Chromium.")
+@click.option("--force", is_flag=True, default=False, help="Overwrite existing config, schema, and template Excel.")
+@click.option("-y", "--yes", "--non-interactive", "non_interactive", is_flag=True, default=False, help="Skip prompts.")
+@_json_option
+@click.pass_context
+def setup(
+    ctx: click.Context,
+    config_path: str | None,
+    provider: str | None,
+    model: str | None,
+    base_url: str | None,
+    api_key: str | None,
+    do_install_browser: bool | None,
+    with_deps: bool,
+    force: bool,
+    non_interactive: bool,
+    json_out: bool,
+) -> None:
+    """Guided onboarding wizard: configure LLM provider, .env, workspace, Chromium, and run doctor."""
+    cfg_path = _resolve_config_path(ctx, config_path)
+    _configure_cli_logging(cfg_path, json_out=json_out)
+    interactive = not non_interactive and not json_out
+
+    chosen_provider = provider
+    if chosen_provider is None:
+        if interactive:
+            chosen_provider = str(
+                click.prompt(
+                    "LLM provider",
+                    type=click.Choice(list(PROVIDER_PRESETS), case_sensitive=False),
+                    default="openai",
+                )
+            )
+        else:
+            chosen_provider = "openai"
+
+    preset = get_provider_preset(chosen_provider)
+
+    chosen_model = model
+    if chosen_model is None and interactive:
+        chosen_model = str(click.prompt("Model name", default=preset.default_model))
+
+    chosen_base_url = base_url
+    if chosen_base_url is None and interactive and preset.id in ("openai_compatible", "openrouter"):
+        chosen_base_url = str(click.prompt("Base URL", default=preset.default_base_url))
+
+    chosen_api_key = api_key
+    if chosen_api_key is None and interactive:
+        prompted = str(
+            click.prompt(
+                f"{preset.api_key_env} (leave blank to configure later)",
+                default="",
+                hide_input=True,
+                show_default=False,
+            )
+        )
+        chosen_api_key = prompted.strip() or None
+
+    service = FScoutService(cfg_path)
+    init_data = _execute(
+        lambda: service.init_workspace(
+            force=force,
+            provider=preset.id,
+            model=chosen_model,
+            base_url=chosen_base_url,
+            api_key=chosen_api_key,
+        ),
+        json_out=json_out,
+    )
+
+    browser_data: dict[str, Any] | None = None
+    should_install_browser = do_install_browser
+    if should_install_browser is None and interactive:
+        pre_doctor = _execute(lambda: service.doctor(), json_out=False)
+        pw_ok = any(c.get("name") == "playwright" and c.get("ok") for c in pre_doctor.get("checks", []))
+        if not pw_ok:
+            should_install_browser = click.confirm(
+                "Install Playwright Chromium now for JS-rendered faculty pages?",
+                default=True,
+            )
+        else:
+            should_install_browser = False
+
+    if should_install_browser:
+        if not json_out:
+            _stderr_console().print("Installing Playwright Chromium...")
+        browser_data = _execute(lambda: service.install_browser(with_deps=with_deps), json_out=json_out)
+
+    doctor_data = _execute(lambda: service.doctor(), json_out=json_out)
+    healthy = bool(doctor_data.get("healthy", False))
+
+    result_payload = {
+        "workspace": init_data,
+        "browser": browser_data,
+        "doctor": doctor_data,
+        "healthy": healthy,
+    }
+    if json_out:
+        _emit_json({"success": True, "data": result_payload})
+        if not healthy:
+            sys.exit(1)
+        return
+
+    console = _stdout_console()
+    for path in init_data.get("created", []):
+        console.print(f"[green]Created[/] {path}")
+    for path in init_data.get("skipped", []):
+        console.print(f"[yellow]Exists (kept)[/] {path}")
+    if init_data.get("env_updated"):
+        console.print(f"[green]Saved[/] {init_data.get('api_key_env')} to {init_data.get('env_path')} (0600)")
+    if browser_data is not None:
+        console.print(f"[green]Chromium ready:[/] {browser_data.get('detail', '')}")
+    if preset.extra:
+        console.print(
+            f"[cyan]Note:[/] provider '{preset.id}' uses optional extra '[{preset.extra}]'."
+        )
+    _render_doctor_table(doctor_data)
+    if healthy:
+        console.print(
+            '\nNext step: [bold]fscout targets add "MIT" --department "Computer Science" '
+            '--link "https://www.eecs.mit.edu/role/faculty/" && fscout run[/]'
+        )
+    else:
+        console.print(
+            f"\n[yellow]Setup created your workspace, but doctor reported required checks failing.[/] "
+            f"Set {preset.api_key_env} in {init_data.get('env_path')} and re-run [bold]fscout doctor[/]."
+        )
+        sys.exit(1)
 
 
 @cli.command()
@@ -244,18 +461,7 @@ def doctor(ctx: click.Context, config_path: str | None, json_out: bool) -> None:
             sys.exit(1)
         return
 
-    console = _stdout_console()
-    table = Table(title="Faculty Scout Doctor")
-    table.add_column("Check", style="bold")
-    table.add_column("Status")
-    table.add_column("Required")
-    table.add_column("Detail")
-    for chk in data.get("checks", []):
-        ok = bool(chk.get("ok", False))
-        req = bool(chk.get("required", True))
-        badge = "[green]OK[/]" if ok else ("[red]FAIL[/]" if req else "[yellow]WARN[/]")
-        table.add_row(str(chk.get("name", "")), badge, "yes" if req else "no", str(chk.get("detail", "")))
-    console.print(table)
+    _render_doctor_table(data)
     if not healthy:
         sys.exit(1)
 

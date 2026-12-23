@@ -100,6 +100,8 @@ Use `.venv/bin/` tools directly so checks run inside the project environment.
 
 # Local CLI, REST API, and MCP servers
 .venv/bin/fscout init
+.venv/bin/fscout setup
+.venv/bin/fscout install-browser
 .venv/bin/fscout doctor
 .venv/bin/fscout run --json
 .venv/bin/fscout-api --host 127.0.0.1 --port 8000
@@ -108,9 +110,10 @@ Use `.venv/bin/` tools directly so checks run inside the project environment.
 .venv/bin/fscout-mcp --transport http --host 127.0.0.1 --port 8000
 ```
 
-Keep scripts in `scripts/` standalone, idempotent, fail-fast, and `ruff`-clean. Parameterize input
-and output paths with `argparse`, avoid mutating repository defaults silently, and keep anything run
-more than once in `scripts/` rather than duplicated in workflows or docs.
+Keep scripts in `scripts/` (`eval_extraction.py`, `install.sh`, `install.ps1`) standalone,
+idempotent, fail-fast, and clean (`ruff`-clean for Python, `sh -n` for POSIX shell). Parameterize
+paths/flags, avoid mutating repository defaults silently, and keep anything run more than once in
+`scripts/` rather than duplicated in workflows or docs.
 
 ## Git Workflow and Releases
 
@@ -233,5 +236,7 @@ Reference docs:
   hybrid extraction, and REST/MCP security.
 - [docs/testing.md](docs/testing.md) — 4-tier pyramid, fixture manifest format, `tmp_path`
   isolation, mutation checks, and CI gates.
+- [docs/install-with-ai.md](docs/install-with-ai.md) — copy-paste AI-agent install prompt,
+  step-by-step setup playbook, and MCP client configuration snippets.
 - [docs/release-checklist.md](docs/release-checklist.md) — verifiable pre-release verification
   steps across CLI, REST, MCP, eval harness, and Docker.

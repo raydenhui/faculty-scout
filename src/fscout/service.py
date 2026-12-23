@@ -7,6 +7,8 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 import uuid
 from collections.abc import Callable, Iterator
@@ -14,7 +16,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from .config import AppConfig, default_config_yaml, load_config, mask_secrets
+from .config import (
+    AppConfig,
+    default_config_yaml,
+    get_provider_preset,
+    load_config,
+    mask_secrets,
+    write_env_file,
+)
 from .excel import (
     export_faculty_csv,
     export_faculty_excel,
@@ -175,16 +184,25 @@ def _check_playwright_available() -> tuple[bool, str]:
     if importlib.util.find_spec("playwright") is None:
         return False, "playwright package not installed"
     browsers_env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
-    candidates = [
-        Path(browsers_env) if browsers_env else Path.home() / ".cache" / "ms-playwright",
-        Path("/ms-playwright"),
-    ]
+    candidates: list[Path] = []
+    if browsers_env:
+        candidates.append(Path(browsers_env))
+    candidates.extend(
+        [
+            Path.home() / ".cache" / "ms-playwright",
+            Path.home() / "Library" / "Caches" / "ms-playwright",
+            Path("/ms-playwright"),
+        ]
+    )
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "ms-playwright")
     for path in candidates:
         if path.is_dir() and any(path.glob("chromium*")):
             return True, f"Chromium installed at {path}"
     if shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome"):
         return True, "System Chromium executable found"
-    return False, "Playwright installed; run 'playwright install chromium' for JS-rendered pages"
+    return False, "Playwright installed; run 'fscout install-browser' for JS-rendered pages"
 
 
 class FScoutService:
@@ -242,18 +260,47 @@ class FScoutService:
     def _load_schema(self, cfg: AppConfig, *, allow_missing: bool = False) -> Schema:
         return load_schema(cfg.schema_path, allow_missing=allow_missing)
 
-    async def init_workspace(self, *, force: bool = False) -> dict[str, Any]:
-        """Scaffold `config.yaml`, `schema.json`, `universities.xlsx`, and SQLite store."""
+    async def init_workspace(
+        self,
+        *,
+        force: bool = False,
+        provider: str = "openai",
+        model: str | None = None,
+        base_url: str | None = None,
+        api_key_env: str | None = None,
+        api_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Scaffold `config.yaml`, `schema.json`, `universities.xlsx`, `.env`, and SQLite store."""
         def _sync_init() -> dict[str, Any]:
+            try:
+                preset = get_provider_preset(provider)
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+
             created: list[str] = []
             skipped: list[str] = []
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
 
             if force or not self.config_path.exists():
-                self.config_path.write_text(default_config_yaml(), encoding="utf-8")
+                cfg_yaml = default_config_yaml(
+                    provider=preset.id,
+                    model=model,
+                    base_url=base_url,
+                    api_key_env=api_key_env,
+                )
+                self.config_path.write_text(cfg_yaml, encoding="utf-8")
                 created.append(str(self.config_path))
             else:
                 skipped.append(str(self.config_path))
+
+            env_path = self.config_path.parent / ".env"
+            effective_key_env = (api_key_env or preset.api_key_env).strip()
+            env_updated = False
+            if api_key is not None and api_key.strip():
+                write_env_file(env_path, {effective_key_env: api_key.strip()})
+                env_updated = True
+                if str(env_path) not in created:
+                    created.append(str(env_path))
 
             cfg = load_config(self.config_path, strict=True)
             cfg.data_dir.mkdir(parents=True, exist_ok=True)
@@ -283,11 +330,38 @@ class FScoutService:
                 "schema_path": str(cfg.schema_path),
                 "input_excel": str(cfg.input_excel_path),
                 "db_path": str(cfg.db_path),
+                "env_path": str(env_path),
+                "env_updated": env_updated,
+                "provider": preset.id,
+                "api_key_env": effective_key_env,
+                "extra_required": preset.extra,
                 "created": created,
                 "skipped": skipped,
             }
 
         return await asyncio.to_thread(_sync_init)
+
+    async def install_browser(self, *, with_deps: bool = False) -> dict[str, Any]:
+        """Install Playwright Chromium browser binary for JS-rendered pages."""
+        def _sync_install() -> dict[str, Any]:
+            if importlib.util.find_spec("playwright") is None:
+                raise RuntimeError("playwright package is not installed in the active Python environment")
+            cmd = [sys.executable, "-m", "playwright", "install"]
+            if with_deps:
+                cmd.append("--with-deps")
+            cmd.append("chromium")
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip()
+                raise RuntimeError(f"Playwright browser install failed (exit {proc.returncode}): {detail}")
+            ok, check_detail = _check_playwright_available()
+            return {
+                "installed": ok,
+                "detail": check_detail,
+                "command": cmd,
+            }
+
+        return await asyncio.to_thread(_sync_install)
 
     async def doctor(self) -> dict[str, Any]:
         """Run non-destructive configuration, schema, credential, DB, and runtime checks."""

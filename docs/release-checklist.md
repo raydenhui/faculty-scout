@@ -92,11 +92,22 @@ FSCOUT_API_TOKEN=test-secret .venv/bin/fscout-api --host 127.0.0.1 --port 8000
 - [ ] Verify `FSC_MODE=mcp` (`--transport sse`) and `FSC_MODE=mcp-http` (`--transport http`) start
   and respond cleanly, then tear down with `docker compose down`.
 
-## 6. Release Tagging
+## 6. Release Tagging and Automated Publishing
 
+`.github/workflows/release.yml` builds and pushes `ghcr.io/raydenhui/faculty-scout` on every push
+to `main` (`:latest`, `:sha-*`) and on every `v*.*.*` tag (`:vX.Y.Z`, `:vX.Y`, `:latest`).
+To also publish wheels/sdists to PyPI on `v*.*.*` tags via Trusted Publishing, configure the
+`pypi` GitHub Environment on PyPI and set repository variable `PYPI_PUBLISH_ENABLED=true`.
+
+- [ ] Verify `fscout setup --non-interactive --skip-browser --json` and `fscout install-browser`
+  work cleanly in a temporary workspace.
+- [ ] Verify `sh -n scripts/install.sh` passes and `scripts/install.sh --from . --skip-browser`
+  installs cleanly into a temporary `UV_TOOL_DIR`.
 - [ ] Generate changelog from git history since last tag (never from memory):
   ```sh
   git log --oneline "$(git describe --tags --abbrev=0)..main"
   ```
 - [ ] Verify `pyproject.toml` `version` and `src/fscout/__init__.py` `__version__` match the tag.
-- [ ] Tag `vX.Y.Z` on `main` and push tag after CI passes on `main`.
+- [ ] Tag `vX.Y.Z` on `main` and push tag after CI passes on `main`, then verify the
+  `Release & Container Image` workflow succeeds and `ghcr.io/raydenhui/faculty-scout:vX.Y.Z` pulls
+  cleanly.
