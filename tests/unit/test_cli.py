@@ -399,3 +399,75 @@ class TestCliExecutionAndSignals:
         assert run_human.exit_code == 0
         assert "Run h1" in run_human.stdout
         assert "Changes:" in run_human.stdout
+
+
+class TestSetupAndInstallBrowserCli:
+    def test_install_browser_json_and_human(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        cfg_path = tmp_path / "config.yaml"
+
+        class FakeBrowserSvc(FScoutService):
+            async def install_browser(self, *, with_deps: bool = False) -> dict[str, Any]:
+                return {"installed": True, "detail": f"Chromium ready (with_deps={with_deps})", "command": []}
+
+        monkeypatch.setattr("fscout.cli.FScoutService", FakeBrowserSvc)
+        runner = CliRunner()
+
+        res_json = runner.invoke(cli, ["install-browser", "-c", str(cfg_path), "--with-deps", "--json"])
+        assert res_json.exit_code == 0
+        payload = json.loads(res_json.stdout)
+        assert payload["success"] is True
+        assert payload["data"]["installed"] is True
+        assert "with_deps=True" in payload["data"]["detail"]
+
+        res_human = runner.invoke(cli, ["install-browser", "-c", str(cfg_path)])
+        assert res_human.exit_code == 0
+        assert "Chromium ready" in res_human.stdout
+
+    def test_setup_non_interactive_json_and_interactive_wizard(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("LLM_MODEL", raising=False)
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+        runner = CliRunner()
+        cfg1 = tmp_path / "ws1" / "config.yaml"
+        res_json = runner.invoke(
+            cli,
+            [
+                "setup",
+                "-c",
+                str(cfg1),
+                "--provider",
+                "deepseek",
+                "--api-key",
+                "sk-deepseek-wizard-secret",
+                "--skip-browser",
+                "--json",
+            ],
+        )
+        assert res_json.exit_code == 0
+        payload = json.loads(res_json.stdout)
+        assert payload["success"] is True
+        assert payload["data"]["healthy"] is True
+        assert payload["data"]["workspace"]["provider"] == "deepseek"
+        assert "sk-deepseek-wizard-secret" not in res_json.stdout
+        assert (tmp_path / "ws1" / ".env").is_file()
+
+        # Interactive setup wizard with piped responses (provider, model, api key)
+        cfg2 = tmp_path / "ws2" / "config.yaml"
+        res_interactive = runner.invoke(
+            cli,
+            ["setup", "-c", str(cfg2), "--skip-browser"],
+            input="openai\ngpt-4o-mini\nsk-interactive-secret-9999\n",
+        )
+        assert res_interactive.exit_code == 0
+        assert "sk-interactive-secret-9999" not in res_interactive.stdout
+        assert "Next step:" in res_interactive.stdout
+        assert "OPENAI_API_KEY=sk-interactive-secret-9999" in (tmp_path / "ws2" / ".env").read_text(encoding="utf-8")
+

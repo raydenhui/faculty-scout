@@ -274,3 +274,53 @@ def test_workspace_fixtures_and_offline_guard(
     finally:
         sock.close()
 
+
+class TestProviderPresetsAndEnvWriter:
+    def test_provider_presets_generate_valid_config_yaml(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fscout.config import PROVIDER_PRESETS, default_config_yaml, get_provider_preset
+
+        monkeypatch.delenv("LLM_MODEL", raising=False)
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+        for name in PROVIDER_PRESETS:
+            preset = get_provider_preset(name)
+            monkeypatch.delenv(preset.api_key_env, raising=False)
+            cfg_path = tmp_path / f"{name}.yaml"
+            cfg_path.write_text(default_config_yaml(provider=name), encoding="utf-8")
+            loaded = load_config(cfg_path, strict=True)
+            assert loaded.llm.provider == preset.provider
+            assert loaded.llm.model == preset.default_model
+            assert loaded.llm.base_url == preset.default_base_url
+
+        with pytest.raises(ValueError, match="Unknown provider preset"):
+            get_provider_preset("not-a-provider")
+
+    def test_write_env_file_creates_updates_and_sets_permissions(self, tmp_path: Path) -> None:
+        import os
+        import stat
+
+        from fscout.config import write_env_file
+
+        env_file = tmp_path / ".env"
+        env_file.write_text("# comment\nKEEP_ME=hello\nOPENAI_API_KEY=old\n", encoding="utf-8")
+
+        write_env_file(env_file, {"OPENAI_API_KEY": "sk-new-secret", "CUSTOM_NOTE": "has space #1"})
+        text = env_file.read_text(encoding="utf-8")
+        assert "# comment" in text
+        assert "KEEP_ME=hello" in text
+        assert "OPENAI_API_KEY=sk-new-secret" in text
+        assert 'CUSTOM_NOTE="has space #1"' in text
+        assert "OPENAI_API_KEY=old" not in text
+
+        if os.name == "posix":
+            mode = stat.S_IMODE(env_file.stat().st_mode)
+            assert mode == 0o600
+
+        with pytest.raises(ValueError, match="Invalid environment variable name"):
+            write_env_file(env_file, {"123BAD": "x"})
+        with pytest.raises(ValueError, match="cannot contain newlines"):
+            write_env_file(env_file, {"GOOD_KEY": "line1\nline2"})
+
+

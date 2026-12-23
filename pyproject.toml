@@ -40,6 +40,13 @@ api = [
 mcp = [
     "mcp>=1.25,<2.0",
 ]
+all = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "mcp>=1.25,<2.0",
+    "anthropic>=0.30",
+    "google-genai>=1.0",
+]
 dev = [
     "pytest>=8.0,<9.0",
     "pytest-asyncio>=0.24,<1.0",
@@ -49,6 +56,11 @@ dev = [
     "types-PyYAML",
     "types-openpyxl",
 ]
+
+[project.urls]
+Homepage = "https://github.com/raydenhui/faculty-scout"
+Repository = "https://github.com/raydenhui/faculty-scout"
+Issues = "https://github.com/raydenhui/faculty-scout/issues"
 
 [project.scripts]
 fscout = "fscout.cli:cli"

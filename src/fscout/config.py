@@ -220,25 +220,164 @@ def mask_secrets(config: AppConfig) -> dict[str, Any]:
     return data
 
 
-def default_config_yaml() -> str:
-    """Return a clean starter `config.yaml` template."""
-    return """version: 2
+class ProviderPreset(BaseModel):
+    """Starter LLM configuration preset for `fscout setup` and `fscout init`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    provider: LLMProvider
+    default_model: str
+    api_key_env: str
+    default_base_url: str = ""
+    extra: str = ""
+
+
+PROVIDER_PRESETS: dict[str, ProviderPreset] = {
+    "openai": ProviderPreset(
+        id="openai",
+        provider="openai",
+        default_model="gpt-4o-mini",
+        api_key_env="OPENAI_API_KEY",
+    ),
+    "deepseek": ProviderPreset(
+        id="deepseek",
+        provider="deepseek",
+        default_model="deepseek-chat",
+        api_key_env="DEEPSEEK_API_KEY",
+        default_base_url="https://api.deepseek.com/v1",
+    ),
+    "openrouter": ProviderPreset(
+        id="openrouter",
+        provider="openai_compatible",
+        default_model="openai/gpt-4o-mini",
+        api_key_env="OPENROUTER_API_KEY",
+        default_base_url="https://openrouter.ai/api/v1",
+    ),
+    "anthropic": ProviderPreset(
+        id="anthropic",
+        provider="anthropic",
+        default_model="claude-3-5-haiku-latest",
+        api_key_env="ANTHROPIC_API_KEY",
+        extra="anthropic",
+    ),
+    "google": ProviderPreset(
+        id="google",
+        provider="google",
+        default_model="gemini-2.0-flash",
+        api_key_env="GEMINI_API_KEY",
+        extra="google",
+    ),
+    "openai_compatible": ProviderPreset(
+        id="openai_compatible",
+        provider="openai_compatible",
+        default_model="gpt-4o-mini",
+        api_key_env="OPENAI_API_KEY",
+    ),
+}
+
+_ENV_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def get_provider_preset(name: str) -> ProviderPreset:
+    """Look up a starter provider preset by name."""
+    norm = name.strip().lower()
+    preset = PROVIDER_PRESETS.get(norm)
+    if preset is None:
+        valid = ", ".join(PROVIDER_PRESETS)
+        raise ValueError(f"Unknown provider preset {name!r}. Expected one of: {valid}")
+    return preset
+
+
+def _format_env_value(value: str) -> str:
+    if "\n" in value or "\r" in value:
+        raise ValueError("Environment variable values cannot contain newlines")
+    if value == "" or any(ch in value for ch in (" ", "\t", "#", '"', "'", "$")):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return value
+
+
+def write_env_file(env_path: Path, updates: dict[str, str]) -> Path:
+    """Atomically create or update key=value entries in a `.env` file with 0600 permissions."""
+    resolved = env_path.resolve()
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+
+    validated: dict[str, str] = {}
+    for key, val in updates.items():
+        clean_key = key.strip()
+        if not _ENV_KEY_PATTERN.fullmatch(clean_key):
+            raise ValueError(f"Invalid environment variable name: {key!r}")
+        validated[clean_key] = _format_env_value(val)
+
+    existing_lines = resolved.read_text(encoding="utf-8").splitlines() if resolved.is_file() else []
+    remaining = dict(validated)
+    output_lines: list[str] = []
+
+    for line in existing_lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            raw_key = stripped.split("=", 1)[0].strip()
+            if raw_key.startswith("export "):
+                raw_key = raw_key[7:].strip()
+            if raw_key in remaining:
+                output_lines.append(f"{raw_key}={remaining.pop(raw_key)}")
+                continue
+        output_lines.append(line)
+
+    for key, formatted in remaining.items():
+        output_lines.append(f"{key}={formatted}")
+
+    content = "\n".join(output_lines) + ("\n" if output_lines else "")
+    tmp_path = resolved.with_name(f".{resolved.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_text(content, encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, resolved)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    return resolved
+
+
+def default_config_yaml(
+    *,
+    provider: str = "openai",
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key_env: str | None = None,
+) -> str:
+    """Return a clean starter `config.yaml` template for the selected LLM provider."""
+    preset = get_provider_preset(provider)
+    effective_model = model.strip() if model and model.strip() else preset.default_model
+    effective_base_url = base_url.strip() if base_url is not None else preset.default_base_url
+    effective_key_env = (api_key_env or preset.api_key_env).strip()
+    if not _ENV_KEY_PATTERN.fullmatch(effective_key_env):
+        raise ValueError(f"Invalid api_key_env name: {effective_key_env!r}")
+    if any(ch in effective_model for ch in ("\n", "\r")) or any(ch in effective_base_url for ch in ("\n", "\r")):
+        raise ValueError("Model and base_url values cannot contain newlines")
+
+    model_expr = f"${{LLM_MODEL:-{effective_model}}}"
+    base_url_expr = f"${{OPENAI_BASE_URL:-{effective_base_url}}}"
+    api_key_expr = f"${{{effective_key_env}:-}}"
+
+    return f"""version: 2
 
 llm:
-  provider: openai                      # openai, openai_compatible, deepseek, azure, anthropic, google
-  model: ${LLM_MODEL:-gpt-4o-mini}
+  provider: {preset.provider}                      # openai, openai_compatible, deepseek, azure, anthropic, google
+  model: "{model_expr}"
   temperature: 0.1
   max_tokens: 8192
   request_timeout: 120
   max_retries: 3
-  base_url: ${OPENAI_BASE_URL:-}        # optional; DeepSeek defaults to https://api.deepseek.com/v1
-  api_key: ${OPENAI_API_KEY:-}
+  base_url: "{base_url_expr}"        # optional; DeepSeek defaults to https://api.deepseek.com/v1
+  api_key: "{api_key_expr}"
   azure_endpoint: ""
   api_version: ""
 
 search:
   provider: duckduckgo                  # duckduckgo, serper, tavily, brave
-  api_key: ${SEARCH_API_KEY:-}
+  api_key: ${{SEARCH_API_KEY:-}}
   max_results: 8
 
 scraping:
@@ -267,3 +406,4 @@ files:
 department:
   discovery_enabled: true
 """
+

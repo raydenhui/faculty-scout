@@ -611,3 +611,59 @@ class TestAgentApiEnvelope:
         forced = await svc.stop_job(bg["job_id"], stop_timeout=0.05)
         assert forced["status"] == "stopped"
 
+
+class TestSetupAndBrowserInstall:
+    async def test_init_workspace_with_provider_and_api_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+        monkeypatch.delenv("LLM_MODEL", raising=False)
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+        cfg_path = tmp_path / "ds" / "config.yaml"
+        svc = FScoutService(cfg_path)
+        data = await svc.init_workspace(
+            provider="deepseek",
+            model="deepseek-reasoner",
+            api_key="sk-deepseek-test-123456",
+        )
+        assert data["provider"] == "deepseek"
+        assert data["api_key_env"] == "DEEPSEEK_API_KEY"
+        assert data["env_updated"] is True
+        assert (tmp_path / "ds" / ".env").is_file()
+        assert "DEEPSEEK_API_KEY=sk-deepseek-test-123456" in (tmp_path / "ds" / ".env").read_text(encoding="utf-8")
+
+        doc = await svc.doctor()
+        assert doc["healthy"] is True
+
+        with pytest.raises(ValidationError):
+            await svc.init_workspace(provider="unknown-provider")
+
+    async def test_install_browser_invokes_playwright_subprocess(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import subprocess
+
+        seen: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+        monkeypatch.setattr("fscout.service.subprocess.run", fake_run)
+        monkeypatch.setattr("fscout.service._check_playwright_available", lambda: (True, "Chromium installed"))
+
+        svc = FScoutService(tmp_path / "config.yaml")
+        res = await svc.install_browser(with_deps=True)
+        assert res["installed"] is True
+        assert res["detail"] == "Chromium installed"
+        assert seen[0][-3:] == ["install", "--with-deps", "chromium"]
+
+        def fake_fail(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="download failed")
+
+        monkeypatch.setattr("fscout.service.subprocess.run", fake_fail)
+        with pytest.raises(RuntimeError, match="download failed"):
+            await svc.install_browser()
+
+
